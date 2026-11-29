@@ -40,7 +40,7 @@ export function formatBossEvent(e,currentBoss){
  const source=String(e.actor||'').startsWith('web:')?'안드로이드 앱 / 웹':'디스코드';
  return actionNames[e.action]+' · #'+e.id+'\n보스: '+e.name+'\n맵: '+(b?.mapNumber||'미확정')+'\n처리 시간: '+timestamp(e.at)+'\n다음 출현: '+timestamp(e.time)+'\n멍 횟수: '+(b?.misses??'미확인')+'회\n등록 경로: '+source;
 }
-function format(b){return `• ${b.name} [맵 ${b.mapNumber||'미확정'}] ${b.time?`<t:${Math.floor(Date.parse(b.time)/1000)}:F>`:'미등록'} · 멍 ${b.misses}`;}
+function format(b){if(b.id==='boss-21')return `• ${b.name} [맵 ${b.mapNumber||'미확정'}] 홀수 시간 출현 안내 전용`;return `• ${b.name} [맵 ${b.mapNumber||'미확정'}] ${b.time?`<t:${Math.floor(Date.parse(b.time)/1000)}:F>`:'미등록'} · 멍 ${b.misses}`;}
 export async function handleServerOpenCommand(i,service,admins){
  if(!admins.has(i.user.id)&&!i.memberPermissions?.has(PermissionFlagsBits.Administrator))throw Error('관리자만 실행할 수 있습니다');
  const openTime=parseServerOpenKst(i.options.getString('시간'));
