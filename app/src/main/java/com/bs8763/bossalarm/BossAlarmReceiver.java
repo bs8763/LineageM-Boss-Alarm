@@ -72,6 +72,18 @@ public final class BossAlarmReceiver extends BroadcastReceiver {
         }
     }
 
+    // Quiet hours use the device's local clock; equal endpoints mean disabled.
+    static boolean quietAt(Context context, long time) {
+        SharedPreferences prefs = context.getSharedPreferences("boss_alarm_settings", Context.MODE_PRIVATE);
+        int start = prefs.getInt("quiet_start", -1);
+        int end = prefs.getInt("quiet_end", -1);
+        if (start < 0 || start >= 1440 || end < 0 || end >= 1440 || start == end) return false;
+        java.util.Calendar clock = java.util.Calendar.getInstance();
+        clock.setTimeInMillis(time);
+        int minute = clock.get(java.util.Calendar.HOUR_OF_DAY) * 60 + clock.get(java.util.Calendar.MINUTE);
+        return start < end ? minute >= start && minute < end : minute >= start || minute < end;
+    }
+
     @Override public void onReceive(Context context, Intent intent) {
         if (!enabled(context)) return;
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -87,6 +99,7 @@ public final class BossAlarmReceiver extends BroadcastReceiver {
         // Drop stale alarms delayed by Android idle policy rather than notify after the boss window.
         long scheduledAt = intent.getLongExtra("scheduledAt", 0L);
         if (scheduledAt <= 0L || System.currentTimeMillis() - scheduledAt >= 5 * 60 * 1000L) return;
+        if (quietAt(context, scheduledAt) || quietAt(context, System.currentTimeMillis())) return;
         int mask = intent.getIntExtra("mask", -1);
         String title = intent.getStringExtra("title");
         if (mask < 0 || mask > 3 || title == null) return;
