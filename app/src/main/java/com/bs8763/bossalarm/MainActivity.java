@@ -110,7 +110,12 @@ public class MainActivity extends Activity {
                 if (saved && !enabled) requestBossNotificationPermission();
                 Toast.makeText(this, saved ? (!enabled ? "알림 설정 ON" : "알림 설정 OFF") : "설정 저장 실패", Toast.LENGTH_SHORT).show();
             })
-            .setNeutralButton("알림 시간", (dialog, which) -> showAlarmLeadSettings())
+            .setNeutralButton("세부 설정", (dialog, which) -> new AlertDialog.Builder(this)
+                .setTitle("보스 알림 세부 설정")
+                .setItems(new String[]{"알림 시간", "소리 및 진동"}, (d, index) -> {
+                    if (index == 0) showAlarmLeadSettings();
+                    else showAlarmSoundSettings();
+                }).setNegativeButton("닫기", null).show())
             .setNegativeButton("닫기", null).show();
     }
 
@@ -128,6 +133,21 @@ public class MainActivity extends Activity {
             .setPositiveButton("저장", (dialog, which) -> {
                 boolean saved = prefs.edit().putInt("lead_minutes", minutes[choice[0]]).commit();
                 Toast.makeText(this, saved ? "알림 시간 저장 · 예약 연동 준비 중" : "설정 저장 실패", Toast.LENGTH_SHORT).show();
+            })
+            .setNegativeButton("취소", null).show();
+    }
+
+    private void showAlarmSoundSettings() {
+        android.content.SharedPreferences prefs = getSharedPreferences("boss_alarm_settings", MODE_PRIVATE);
+        String[] labels = {"무음 · 진동 없음", "소리만", "진동만", "소리 + 진동"};
+        int selected = prefs.getInt("channel_mask", 3);
+        final int[] choice = {selected >= 0 && selected <= 3 ? selected : 3};
+        new AlertDialog.Builder(this)
+            .setTitle("보스 알림 소리 및 진동")
+            .setSingleChoiceItems(labels, choice[0], (dialog, which) -> choice[0] = which)
+            .setPositiveButton("저장", (dialog, which) -> {
+                boolean saved = prefs.edit().putInt("channel_mask", choice[0]).commit();
+                Toast.makeText(this, saved ? "소리 및 진동 설정 저장" : "설정 저장 실패", Toast.LENGTH_SHORT).show();
             })
             .setNegativeButton("취소", null).show();
     }
