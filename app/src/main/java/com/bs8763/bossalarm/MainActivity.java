@@ -204,12 +204,38 @@ public class MainActivity extends Activity {
             })
             .setNeutralButton("세부 설정", (dialog, which) -> new AlertDialog.Builder(this)
                 .setTitle("보스 알림 세부 설정")
-                .setItems(new String[]{"알림 시간", "소리 및 진동", "보스별 알림"}, (d, index) -> {
+                .setItems(new String[]{"알림 시간", "소리 및 진동", "보스별 알림", "방해금지 시간"}, (d, index) -> {
                     if (index == 0) showAlarmLeadSettings();
                     else if (index == 1) showAlarmSoundSettings();
-                    else showIndividualAlarmSettings();
+                    else if (index == 2) showIndividualAlarmSettings();
+                    else showQuietHoursSettings();
                 }).setNegativeButton("닫기", null).show())
             .setNegativeButton("닫기", null).show();
+    }
+
+    private void showQuietHoursSettings() {
+        android.content.SharedPreferences prefs = getSharedPreferences("boss_alarm_settings", MODE_PRIVATE);
+        int start = prefs.getInt("quiet_start", -1), end = prefs.getInt("quiet_end", -1);
+        String status = start >= 0 && end >= 0 && start != end
+            ? String.format(java.util.Locale.KOREA, "%02d:%02d ~ %02d:%02d", start / 60, start % 60, end / 60, end % 60)
+            : "OFF";
+        new AlertDialog.Builder(this).setTitle("방해금지 시간").setMessage("현재 " + status + " · 단말 현지 시간 기준")
+            .setPositiveButton("시간 설정", (d, w) -> new android.app.TimePickerDialog(this, (v, h, m) -> {
+                int chosenStart = h * 60 + m;
+                new android.app.TimePickerDialog(this, (v2, h2, m2) -> {
+                    int chosenEnd = h2 * 60 + m2;
+                    if (chosenStart == chosenEnd) {
+                        Toast.makeText(this, "시작과 종료 시간을 다르게 선택하세요.", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    boolean saved = prefs.edit().putInt("quiet_start", chosenStart).putInt("quiet_end", chosenEnd).commit();
+                    Toast.makeText(this, saved ? "방해금지 시간 저장" : "설정 저장 실패", Toast.LENGTH_SHORT).show();
+                }, end >= 0 && end < 1440 ? end / 60 : 7, end >= 0 && end < 1440 ? end % 60 : 0, true).show();
+            }, start >= 0 && start < 1440 ? start / 60 : 23, start >= 0 && start < 1440 ? start % 60 : 0, true).show())
+            .setNeutralButton("OFF", (d, w) -> {
+                boolean saved = prefs.edit().remove("quiet_start").remove("quiet_end").commit();
+                Toast.makeText(this, saved ? "방해금지 OFF" : "설정 저장 실패", Toast.LENGTH_SHORT).show();
+            }).setNegativeButton("닫기", null).show();
     }
 
     private void showIndividualAlarmSettings() {
