@@ -181,9 +181,7 @@ public class MainActivity extends Activity {
                         BossAlarmReceiver.schedule(this, alarmKey, name + (minutes == 0 ? " 출현" : " 출현 " + minutes + "분 전"), at, mask);
                     }
                 }
-                for (String old : alarmSnapshot.keySet()) {
-                    if (!next.containsKey(old)) BossAlarmReceiver.cancel(this, old);
-                }
+                BossAlarmReceiver.cancelMissingBoardAlarms(this, next.keySet());
                 alarmSnapshot.clear();
                 alarmSnapshot.putAll(next);
             } catch (org.json.JSONException ignored) {
