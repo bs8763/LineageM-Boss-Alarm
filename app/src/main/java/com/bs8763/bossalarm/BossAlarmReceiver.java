@@ -26,13 +26,15 @@ public final class BossAlarmReceiver extends BroadcastReceiver {
 
     static void schedule(Context context, String key, String title, long at, int mask) {
         if (at <= System.currentTimeMillis() || mask < 0 || mask > 3) return;
+        if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
         AlarmManager alarms = context.getSystemService(AlarmManager.class);
         if (alarms == null) return;
         if (key == null || key.isEmpty() || title == null) return;
         String generation = java.util.UUID.randomUUID().toString();
         if (!pendingAlarms(context).edit().putString(key, generation).commit()) return;
         Intent payload = new Intent().putExtra("title", title).putExtra("mask", mask)
-            .putExtra("generation", generation);
+            .putExtra("generation", generation).putExtra("scheduledAt", at);
         alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at,
             token(context, key, payload, PendingIntent.FLAG_UPDATE_CURRENT));
     }
@@ -68,6 +70,9 @@ public final class BossAlarmReceiver extends BroadcastReceiver {
         if (key == null || generation == null ||
             !generation.equals(pendingAlarms(context).getString(key, null))) return;
         if (!pendingAlarms(context).edit().remove(key).commit()) return;
+        // Drop stale alarms delayed by Android idle policy rather than notify after the boss window.
+        long scheduledAt = intent.getLongExtra("scheduledAt", 0L);
+        if (scheduledAt <= 0L || System.currentTimeMillis() - scheduledAt >= 5 * 60 * 1000L) return;
         int mask = intent.getIntExtra("mask", -1);
         String title = intent.getStringExtra("title");
         if (mask < 0 || mask > 3 || title == null) return;
