@@ -26,6 +26,16 @@ import android.widget.Toast;
 public class MainActivity extends Activity {
     private WebView board;
     private String origin;
+    private final android.os.Handler alarmHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final java.util.Map<String, String> alarmSnapshot = new java.util.HashMap<>();
+    private boolean alarmPolling;
+    private final Runnable alarmPoll = new Runnable() {
+        @Override public void run() {
+            if (!alarmPolling) return;
+            syncBoardAlarms();
+            alarmHandler.postDelayed(this, 15000L);
+        }
+    };
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -98,6 +108,82 @@ public class MainActivity extends Activity {
         board.setWebChromeClient(new WebChromeClient());
         setContentView(board);
         board.loadUrl(origin + "/");
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        alarmPolling = true;
+        alarmHandler.removeCallbacks(alarmPoll);
+        alarmHandler.post(alarmPoll);
+    }
+
+    @Override protected void onPause() {
+        alarmPolling = false;
+        alarmHandler.removeCallbacks(alarmPoll);
+        super.onPause();
+    }
+
+    // Read only the authenticated board's in-memory boss times, never its password.
+    private void syncBoardAlarms() {
+        if (board == null || !BossAlarmReceiver.enabled(this)) {
+            alarmSnapshot.clear();
+            return;
+        }
+        if (!sameOrigin(Uri.parse(board.getUrl() == null ? "" : board.getUrl()))) return;
+        board.evaluateJavascript("(function(){try{if(typeof key==='undefined'||!key)return null;"
+            + "if(typeof bosses==='undefined'||!bosses.length)return null;"
+            + "return bosses.map(b=>({id:String(b.id),name:String(b.name),time:b.time?Date.parse(b.time):null}));"
+            + "}catch(e){return null;}})()", value -> {
+            if (!alarmPolling || board == null || !BossAlarmReceiver.enabled(this)) return;
+            if (!sameOrigin(Uri.parse(board.getUrl() == null ? "" : board.getUrl()))) return;
+            if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
+            if (value == null || "null".equals(value)) return;
+            try {
+                org.json.JSONArray rows = new org.json.JSONArray(value);
+                if (rows.length() > 256) return;
+                android.content.SharedPreferences prefs = getSharedPreferences("boss_alarm_settings", MODE_PRIVATE);
+                int lead = prefs.getInt("lead_minutes", 0);
+                if (lead != 0 && lead != 1 && lead != 5 && lead != 10 && lead != 30) lead = 0;
+                int mask = prefs.getInt("channel_mask", 3);
+                if (mask < 0 || mask > 3) mask = 3;
+                long now = System.currentTimeMillis();
+                java.util.Map<String, String> next = new java.util.HashMap<>();
+                for (int i = 0; i < rows.length(); i++) {
+                    org.json.JSONObject row = rows.getJSONObject(i);
+                    String id = row.getString("id"), name = row.getString("name");
+                    if (id.isEmpty() || id.length() > 128 || name.length() > 128) continue;
+                    long spawn = row.optLong("time", 0L);
+                    int minutes = lead;
+                    if ("네크로맨서".equals(name)) {
+                        java.util.Calendar kst = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("Asia/Seoul"));
+                        kst.setTimeInMillis(now);
+                        kst.set(java.util.Calendar.MINUTE, 0);
+                        kst.set(java.util.Calendar.SECOND, 0);
+                        kst.set(java.util.Calendar.MILLISECOND, 0);
+                        do { kst.add(java.util.Calendar.HOUR_OF_DAY, 1); }
+                        while (kst.get(java.util.Calendar.HOUR_OF_DAY) % 2 == 0);
+                        spawn = kst.getTimeInMillis();
+                        minutes = 0;
+                    }
+                    long at = spawn - minutes * 60000L;
+                    if (at <= now || at > now + 366L * 86400000L) continue;
+                    String alarmKey = "board:" + id;
+                    String signature = at + ":" + mask + ":" + name;
+                    next.put(alarmKey, signature);
+                    if (!signature.equals(alarmSnapshot.get(alarmKey))) {
+                        BossAlarmReceiver.schedule(this, alarmKey, name + (minutes == 0 ? " 출현" : " 출현 " + minutes + "분 전"), at, mask);
+                    }
+                }
+                for (String old : alarmSnapshot.keySet()) {
+                    if (!next.containsKey(old)) BossAlarmReceiver.cancel(this, old);
+                }
+                alarmSnapshot.clear();
+                alarmSnapshot.putAll(next);
+            } catch (org.json.JSONException ignored) {
+                // Keep the last valid schedule on malformed or incomplete board data.
+            }
+        });
     }
 
     private void showBossAlarmSettings() {
