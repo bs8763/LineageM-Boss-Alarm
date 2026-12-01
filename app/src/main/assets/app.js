@@ -52,3 +52,8 @@ for(const [id,mode] of [['filterAll','all'],['filterReady','ready'],['filterSoon
 
 // Bottom navigation is only active after successful clan-key authentication.
 for(const navButton of document.querySelectorAll('.bottom-nav [data-jump]'))navButton.addEventListener('click',()=>{const target=$(navButton.dataset.jump);if(!target||target.hidden)return;document.querySelectorAll('.bottom-nav button').forEach(b=>b.classList.toggle('active',b===navButton));target.scrollIntoView({behavior:'smooth',block:'start'});});
+
+// Explicit permission action only; granting OS permission does not enable boss alerts.
+const alarmPermissionLink=node('a','보스 알림 권한 설정','secondary');
+alarmPermissionLink.href='bossalarm://local/permission';
+$('board').prepend(alarmPermissionLink);
