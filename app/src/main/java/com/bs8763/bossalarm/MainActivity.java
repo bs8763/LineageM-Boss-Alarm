@@ -70,6 +70,15 @@ public class MainActivity extends Activity {
 
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
+                // Only a deliberate top-level action on the configured board may request permission.
+                if ("bossalarm".equals(uri.getScheme())) {
+                    if (request.isForMainFrame() && request.hasGesture()
+                        && sameOrigin(Uri.parse(view.getUrl() == null ? "" : view.getUrl()))
+                        && "local".equals(uri.getHost()) && "/permission".equals(uri.getPath())) {
+                        requestBossNotificationPermission();
+                    }
+                    return true;
+                }
                 if (sameOrigin(uri)) return false;
                 if ("https".equalsIgnoreCase(uri.getScheme())) {
                     try { startActivity(new Intent(Intent.ACTION_VIEW, uri)); }
