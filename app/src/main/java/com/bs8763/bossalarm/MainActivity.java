@@ -153,6 +153,7 @@ public class MainActivity extends Activity {
                     org.json.JSONObject row = rows.getJSONObject(i);
                     String id = row.getString("id"), name = row.getString("name");
                     if (id.isEmpty() || id.length() > 128 || name.length() > 128) continue;
+                    if (!prefs.getBoolean("boss_enabled:" + id, true)) continue;
                     long spawn = row.optLong("time", 0L);
                     int minutes = lead;
                     if ("네크로맨서".equals(name)) {
@@ -198,11 +199,53 @@ public class MainActivity extends Activity {
             })
             .setNeutralButton("세부 설정", (dialog, which) -> new AlertDialog.Builder(this)
                 .setTitle("보스 알림 세부 설정")
-                .setItems(new String[]{"알림 시간", "소리 및 진동"}, (d, index) -> {
+                .setItems(new String[]{"알림 시간", "소리 및 진동", "보스별 알림"}, (d, index) -> {
                     if (index == 0) showAlarmLeadSettings();
-                    else showAlarmSoundSettings();
+                    else if (index == 1) showAlarmSoundSettings();
+                    else showIndividualAlarmSettings();
                 }).setNegativeButton("닫기", null).show())
             .setNegativeButton("닫기", null).show();
+    }
+
+    private void showIndividualAlarmSettings() {
+        if (board == null || !sameOrigin(Uri.parse(board.getUrl() == null ? "" : board.getUrl()))) return;
+        board.evaluateJavascript("(function(){try{if(typeof key==='undefined'||!key||typeof bosses==='undefined')return null;return bosses.map(b=>({id:String(b.id),name:String(b.name)}));}catch(e){return null;}})()", value -> {
+            if (isFinishing() || isDestroyed() || board == null || !sameOrigin(Uri.parse(board.getUrl() == null ? "" : board.getUrl()))) return;
+            try {
+                org.json.JSONArray rows = new org.json.JSONArray(value);
+                if (rows.length() == 0 || rows.length() > 256) return;
+                java.util.ArrayList<String> ids = new java.util.ArrayList<>();
+                java.util.ArrayList<String> labels = new java.util.ArrayList<>();
+                android.content.SharedPreferences prefs = getSharedPreferences("boss_alarm_settings", MODE_PRIVATE);
+                for (int i = 0; i < rows.length(); i++) {
+                    org.json.JSONObject row = rows.getJSONObject(i);
+                    String id = row.getString("id"), name = row.getString("name");
+                    if (id.isEmpty() || id.length() > 128 || name.length() > 128 || ids.contains(id)) continue;
+                    ids.add(id);
+                    labels.add(name);
+                }
+                boolean[] checked = new boolean[ids.size()];
+                for (int i = 0; i < ids.size(); i++) checked[i] = prefs.getBoolean("boss_enabled:" + ids.get(i), true);
+                new AlertDialog.Builder(this).setTitle("보스별 알림")
+                    .setMultiChoiceItems(labels.toArray(new String[0]), checked, (d, i, on) -> checked[i] = on)
+                    .setPositiveButton("저장", (d, w) -> {
+                        android.content.SharedPreferences.Editor edit = prefs.edit();
+                        for (int i = 0; i < ids.size(); i++) edit.putBoolean("boss_enabled:" + ids.get(i), checked[i]);
+                        if (edit.commit()) {
+                            for (int i = 0; i < ids.size(); i++) {
+                                if (!checked[i]) {
+                                    String alarmKey = "board:" + ids.get(i);
+                                    BossAlarmReceiver.cancel(this, alarmKey);
+                                    alarmSnapshot.remove(alarmKey);
+                                }
+                            }
+                            syncBoardAlarms();
+                        } else Toast.makeText(this, "설정 저장 실패", Toast.LENGTH_SHORT).show();
+                    }).setNegativeButton("취소", null).show();
+            } catch (org.json.JSONException | NullPointerException e) {
+                Toast.makeText(this, "보스 목록을 불러올 수 없습니다.", Toast.LENGTH_SHORT).show();
+            }
+        });
     }
 
     private void showAlarmLeadSettings() {
