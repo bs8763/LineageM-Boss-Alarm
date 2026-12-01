@@ -50,6 +50,13 @@ public final class BossAlarmReceiver extends BroadcastReceiver {
         if (manager != null) manager.cancel(key, 0);
     }
 
+    /** Cancel all locally scheduled alarms when the user disables notifications. */
+    static void cancelAll(Context context) {
+        for (String key : pendingAlarms(context).getAll().keySet()) {
+            cancel(context, key);
+        }
+    }
+
     @Override public void onReceive(Context context, Intent intent) {
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
