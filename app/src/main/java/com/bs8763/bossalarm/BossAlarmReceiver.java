@@ -1,0 +1,59 @@
+package com.bs8763.bossalarm;
+
+import android.app.AlarmManager;
+import android.app.Notification;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Build;
+
+/** Local, best-effort alarms. No exact-alarm permission or credentials required. */
+public final class BossAlarmReceiver extends BroadcastReceiver {
+    private static PendingIntent token(Context context, String key, Intent payload, int flags) {
+        Intent intent = payload == null ? new Intent() : payload;
+        intent.setClass(context, BossAlarmReceiver.class);
+        intent.setData(Uri.parse("bossalarm://local/" + Uri.encode(key)));
+        return PendingIntent.getBroadcast(context, 0, intent, flags | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    static void schedule(Context context, String key, String title, long at, int mask) {
+        if (at <= System.currentTimeMillis() || mask < 0 || mask > 3) return;
+        AlarmManager alarms = context.getSystemService(AlarmManager.class);
+        if (alarms == null) return;
+        Intent payload = new Intent().putExtra("title", title).putExtra("mask", mask);
+        alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at,
+            token(context, key, payload, PendingIntent.FLAG_UPDATE_CURRENT));
+    }
+
+    static void cancel(Context context, String key) {
+        PendingIntent pending = token(context, key, null, PendingIntent.FLAG_NO_CREATE);
+        if (pending != null) {
+            AlarmManager alarms = context.getSystemService(AlarmManager.class);
+            if (alarms != null) alarms.cancel(pending);
+            pending.cancel();
+        }
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (manager != null) manager.cancel(key, 0);
+    }
+
+    @Override public void onReceive(Context context, Intent intent) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (manager == null || !manager.areNotificationsEnabled() || intent.getData() == null) return;
+        int mask = intent.getIntExtra("mask", -1);
+        String title = intent.getStringExtra("title");
+        if (mask < 0 || mask > 3 || title == null) return;
+        PendingIntent open = PendingIntent.getActivity(context, 0,
+            new Intent(context, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+        Notification notification = new Notification.Builder(context, "boss_alarm_" + mask)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle(title).setContentText("보스 출현 알림")
+            .setContentIntent(open).setAutoCancel(true).build();
+        manager.notify(intent.getData().getLastPathSegment(), 0, notification);
+    }
+}
