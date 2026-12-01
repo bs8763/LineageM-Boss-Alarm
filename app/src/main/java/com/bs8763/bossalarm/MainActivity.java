@@ -1,6 +1,9 @@
 package com.bs8763.bossalarm;
 
 import android.app.Activity;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.os.Build;
 import android.app.AlertDialog;
 import android.os.Bundle;
 import android.webkit.WebChromeClient;
@@ -33,6 +36,7 @@ public class MainActivity extends Activity {
                 .setPositiveButton("종료", (d,w) -> finish()).show();
             return;
         }
+        createBossNotificationChannels();
         board = new WebView(this);
         board.setBackgroundColor(0xff09090c);
         board.getSettings().setJavaScriptEnabled(true);
@@ -84,6 +88,31 @@ public class MainActivity extends Activity {
         board.setWebChromeClient(new WebChromeClient());
         setContentView(board);
         board.loadUrl(origin + "/");
+    }
+
+    private void createBossNotificationChannels() {
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager == null) return;
+        for (int mask = 0; mask < 4; mask++) {
+            boolean sound = (mask & 1) != 0;
+            boolean vibration = (mask & 2) != 0;
+            String id = "boss_alarm_" + mask;
+            String label = "보스 알림 (" + (sound ? "소리" : "무음") + ", " + (vibration ? "진동" : "진동 없음") + ")";
+            NotificationChannel channel = new NotificationChannel(id, label, NotificationManager.IMPORTANCE_DEFAULT);
+            channel.setDescription("선택한 보스 출현 시간 알림");
+            channel.enableVibration(vibration);
+            if (!sound) channel.setSound(null, null);
+            manager.createNotificationChannel(channel);
+        }
+    }
+
+    // Invoke only from an explicit user action enabling notifications.
+    private void requestBossNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 4101);
+        }
     }
 
     private boolean sameOrigin(Uri uri) {
