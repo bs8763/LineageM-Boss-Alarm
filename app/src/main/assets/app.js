@@ -56,4 +56,6 @@ for(const navButton of document.querySelectorAll('.bottom-nav [data-jump]'))navB
 // Explicit permission action only; granting OS permission does not enable boss alerts.
 const alarmPermissionLink=node('a','보스 알림 권한 설정','secondary');
 alarmPermissionLink.href='bossalarm://local/permission';
-$('board').prepend(alarmPermissionLink);
+const alarmSettingsLink=node('a','전체 보스 알림 ON/OFF','secondary');
+alarmSettingsLink.href='bossalarm://local/settings';
+$('board').prepend(alarmSettingsLink,alarmPermissionLink);
