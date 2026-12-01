@@ -77,6 +77,16 @@ public final class BossAlarmReceiver extends BroadcastReceiver {
         for (String key : pendingAlarms(context).getAll().keySet()) {
             cancel(context, key);
         }
+        // Delivered alarms are removed from pendingAlarms; clear those notifications too.
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (manager != null && Build.VERSION.SDK_INT >= 26) {
+            for (android.service.notification.StatusBarNotification active : manager.getActiveNotifications()) {
+                String channel = active.getNotification().getChannelId();
+                if (channel != null && channel.startsWith("boss_alarm_")) {
+                    manager.cancel(active.getTag(), active.getId());
+                }
+            }
+        }
     }
 
     // Quiet hours use the device's local clock; equal endpoints mean disabled.
