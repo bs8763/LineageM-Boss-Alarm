@@ -74,8 +74,9 @@ public class MainActivity extends Activity {
                 if ("bossalarm".equals(uri.getScheme())) {
                     if (request.isForMainFrame() && request.hasGesture()
                         && sameOrigin(Uri.parse(view.getUrl() == null ? "" : view.getUrl()))
-                        && "local".equals(uri.getHost()) && "/permission".equals(uri.getPath())) {
-                        requestBossNotificationPermission();
+                        && "local".equals(uri.getHost())) {
+                        if ("/permission".equals(uri.getPath())) requestBossNotificationPermission();
+                        else if ("/settings".equals(uri.getPath())) showBossAlarmSettings();
                     }
                     return true;
                 }
@@ -97,6 +98,19 @@ public class MainActivity extends Activity {
         board.setWebChromeClient(new WebChromeClient());
         setContentView(board);
         board.loadUrl(origin + "/");
+    }
+
+    private void showBossAlarmSettings() {
+        boolean enabled = BossAlarmReceiver.enabled(this);
+        new AlertDialog.Builder(this)
+            .setTitle("전체 보스 알림")
+            .setMessage(enabled ? "현재 ON · 예약 기능 연동 준비 중" : "현재 OFF · 자동 멍과 서버 동기화는 유지됩니다.")
+            .setPositiveButton(enabled ? "OFF" : "ON", (dialog, which) -> {
+                boolean saved = BossAlarmReceiver.setEnabled(this, !enabled);
+                if (saved && !enabled) requestBossNotificationPermission();
+                Toast.makeText(this, saved ? (!enabled ? "알림 설정 ON" : "알림 설정 OFF") : "설정 저장 실패", Toast.LENGTH_SHORT).show();
+            })
+            .setNegativeButton("닫기", null).show();
     }
 
     private void createBossNotificationChannels() {
