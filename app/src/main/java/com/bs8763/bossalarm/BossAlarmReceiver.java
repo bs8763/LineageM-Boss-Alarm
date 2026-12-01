@@ -65,6 +65,13 @@ public final class BossAlarmReceiver extends BroadcastReceiver {
         if (manager != null) manager.cancel(key, 0);
     }
 
+    /** Reconcile persisted board alarms even after the Activity/process was recreated. */
+    static void cancelMissingBoardAlarms(Context context, java.util.Set<String> activeKeys) {
+        for (String key : pendingAlarms(context).getAll().keySet()) {
+            if (key.startsWith("board:") && !activeKeys.contains(key)) cancel(context, key);
+        }
+    }
+
     /** Cancel all locally scheduled alarms when the user disables notifications. */
     static void cancelAll(Context context) {
         for (String key : pendingAlarms(context).getAll().keySet()) {
