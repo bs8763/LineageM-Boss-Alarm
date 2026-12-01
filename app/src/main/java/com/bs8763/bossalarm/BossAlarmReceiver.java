@@ -9,9 +9,14 @@ import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
+import android.content.SharedPreferences;
 
 /** Local, best-effort alarms. No exact-alarm permission or credentials required. */
 public final class BossAlarmReceiver extends BroadcastReceiver {
+    private static SharedPreferences pendingAlarms(Context context) {
+        return context.getSharedPreferences("boss_pending_alarms", Context.MODE_PRIVATE);
+    }
+
     private static PendingIntent token(Context context, String key, Intent payload, int flags) {
         Intent intent = payload == null ? new Intent() : payload;
         intent.setClass(context, BossAlarmReceiver.class);
@@ -23,12 +28,18 @@ public final class BossAlarmReceiver extends BroadcastReceiver {
         if (at <= System.currentTimeMillis() || mask < 0 || mask > 3) return;
         AlarmManager alarms = context.getSystemService(AlarmManager.class);
         if (alarms == null) return;
-        Intent payload = new Intent().putExtra("title", title).putExtra("mask", mask);
+        if (key == null || key.isEmpty() || title == null) return;
+        String generation = java.util.UUID.randomUUID().toString();
+        if (!pendingAlarms(context).edit().putString(key, generation).commit()) return;
+        Intent payload = new Intent().putExtra("title", title).putExtra("mask", mask)
+            .putExtra("generation", generation);
         alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at,
             token(context, key, payload, PendingIntent.FLAG_UPDATE_CURRENT));
     }
 
     static void cancel(Context context, String key) {
+        if (key == null || key.isEmpty()) return;
+        pendingAlarms(context).edit().remove(key).commit();
         PendingIntent pending = token(context, key, null, PendingIntent.FLAG_NO_CREATE);
         if (pending != null) {
             AlarmManager alarms = context.getSystemService(AlarmManager.class);
@@ -45,6 +56,11 @@ public final class BossAlarmReceiver extends BroadcastReceiver {
                 != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager == null || !manager.areNotificationsEnabled() || intent.getData() == null) return;
+        String key = intent.getData().getLastPathSegment();
+        String generation = intent.getStringExtra("generation");
+        if (key == null || generation == null ||
+            !generation.equals(pendingAlarms(context).getString(key, null))) return;
+        if (!pendingAlarms(context).edit().remove(key).commit()) return;
         int mask = intent.getIntExtra("mask", -1);
         String title = intent.getStringExtra("title");
         if (mask < 0 || mask > 3 || title == null) return;
@@ -54,6 +70,6 @@ public final class BossAlarmReceiver extends BroadcastReceiver {
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle(title).setContentText("보스 출현 알림")
             .setContentIntent(open).setAutoCancel(true).build();
-        manager.notify(intent.getData().getLastPathSegment(), 0, notification);
+        manager.notify(key, 0, notification);
     }
 }
