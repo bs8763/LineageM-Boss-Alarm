@@ -48,8 +48,14 @@ public final class BossAlarmReceiver extends BroadcastReceiver {
         if (!pendingAlarms(context).edit().putString(key, generation).commit()) return;
         Intent payload = new Intent().putExtra("title", title).putExtra("mask", mask)
             .putExtra("generation", generation).putExtra("scheduledAt", at);
-        alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at,
-            token(context, key, payload, PendingIntent.FLAG_UPDATE_CURRENT));
+        try {
+            alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at,
+                token(context, key, payload, PendingIntent.FLAG_UPDATE_CURRENT));
+        } catch (RuntimeException failure) {
+            // Never leave a persisted reservation that Android failed to register.
+            cancel(context, key);
+            android.util.Log.w("BossAlarm", "Unable to register local alarm", failure);
+        }
     }
 
     static void cancel(Context context, String key) {
