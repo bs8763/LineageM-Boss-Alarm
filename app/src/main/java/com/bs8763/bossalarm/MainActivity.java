@@ -130,14 +130,19 @@ public class MainActivity extends Activity {
             return;
         }
         if (!sameOrigin(Uri.parse(board.getUrl() == null ? "" : board.getUrl()))) return;
-        board.evaluateJavascript("(function(){try{if(typeof key==='undefined'||!key)return null;"
-            + "if(typeof bosses==='undefined'||!bosses.length)return null;"
+        board.evaluateJavascript("(function(){try{if(typeof key==='undefined'||!key)return 'logged-out';"
+            + "if(typeof bosses==='undefined'||!Array.isArray(bosses))return null;"
             + "return bosses.map(b=>({id:String(b.id),name:String(b.name),time:b.time?Date.parse(b.time):null}));"
             + "}catch(e){return null;}})()", value -> {
             if (!alarmPolling || board == null || !BossAlarmReceiver.enabled(this)) return;
             if (!sameOrigin(Uri.parse(board.getUrl() == null ? "" : board.getUrl()))) return;
             if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
                     != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
+            if ("\"logged-out\"".equals(value)) {
+                BossAlarmReceiver.cancelAll(this);
+                alarmSnapshot.clear();
+                return;
+            }
             if (value == null || "null".equals(value)) return;
             try {
                 org.json.JSONArray rows = new org.json.JSONArray(value);
