@@ -110,7 +110,26 @@ public class MainActivity extends Activity {
                 if (saved && !enabled) requestBossNotificationPermission();
                 Toast.makeText(this, saved ? (!enabled ? "알림 설정 ON" : "알림 설정 OFF") : "설정 저장 실패", Toast.LENGTH_SHORT).show();
             })
+            .setNeutralButton("알림 시간", (dialog, which) -> showAlarmLeadSettings())
             .setNegativeButton("닫기", null).show();
+    }
+
+    private void showAlarmLeadSettings() {
+        android.content.SharedPreferences prefs = getSharedPreferences("boss_alarm_settings", MODE_PRIVATE);
+        String[] labels = {"30분 전", "10분 전", "5분 전", "1분 전", "정각"};
+        int[] minutes = {30, 10, 5, 1, 0};
+        int selected = prefs.getInt("lead_minutes", 0);
+        int index = 4;
+        for (int i = 0; i < minutes.length; i++) if (minutes[i] == selected) index = i;
+        final int[] choice = {index};
+        new AlertDialog.Builder(this)
+            .setTitle("보스 알림 시간")
+            .setSingleChoiceItems(labels, index, (dialog, which) -> choice[0] = which)
+            .setPositiveButton("저장", (dialog, which) -> {
+                boolean saved = prefs.edit().putInt("lead_minutes", minutes[choice[0]]).commit();
+                Toast.makeText(this, saved ? "알림 시간 저장 · 예약 연동 준비 중" : "설정 저장 실패", Toast.LENGTH_SHORT).show();
+            })
+            .setNegativeButton("취소", null).show();
     }
 
     private void createBossNotificationChannels() {
