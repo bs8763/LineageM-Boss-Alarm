@@ -196,10 +196,14 @@ public class MainActivity extends Activity {
         boolean enabled = BossAlarmReceiver.enabled(this);
         new AlertDialog.Builder(this)
             .setTitle("전체 보스 알림")
-            .setMessage(enabled ? "현재 ON · 예약 기능 연동 준비 중" : "현재 OFF · 자동 멍과 서버 동기화는 유지됩니다.")
+            .setMessage(enabled ? "현재 ON · 앱 실행 중 출현 시간 동기화" : "현재 OFF · 자동 멍과 서버 동기화는 유지됩니다.")
             .setPositiveButton(enabled ? "OFF" : "ON", (dialog, which) -> {
                 boolean saved = BossAlarmReceiver.setEnabled(this, !enabled);
-                if (saved && !enabled) requestBossNotificationPermission();
+                if (saved) {
+                    alarmSnapshot.clear();
+                    if (!enabled) requestBossNotificationPermission();
+                    syncBoardAlarms();
+                }
                 Toast.makeText(this, saved ? (!enabled ? "알림 설정 ON" : "알림 설정 OFF") : "설정 저장 실패", Toast.LENGTH_SHORT).show();
             })
             .setNeutralButton("세부 설정", (dialog, which) -> new AlertDialog.Builder(this)
@@ -292,7 +296,8 @@ public class MainActivity extends Activity {
             .setSingleChoiceItems(labels, index, (dialog, which) -> choice[0] = which)
             .setPositiveButton("저장", (dialog, which) -> {
                 boolean saved = prefs.edit().putInt("lead_minutes", minutes[choice[0]]).commit();
-                Toast.makeText(this, saved ? "알림 시간 저장 · 예약 연동 준비 중" : "설정 저장 실패", Toast.LENGTH_SHORT).show();
+                if (saved) syncBoardAlarms();
+                Toast.makeText(this, saved ? "알림 시간 저장" : "설정 저장 실패", Toast.LENGTH_SHORT).show();
             })
             .setNegativeButton("취소", null).show();
     }
@@ -307,6 +312,7 @@ public class MainActivity extends Activity {
             .setSingleChoiceItems(labels, choice[0], (dialog, which) -> choice[0] = which)
             .setPositiveButton("저장", (dialog, which) -> {
                 boolean saved = prefs.edit().putInt("channel_mask", choice[0]).commit();
+                if (saved) syncBoardAlarms();
                 Toast.makeText(this, saved ? "소리 및 진동 설정 저장" : "설정 저장 실패", Toast.LENGTH_SHORT).show();
             })
             .setNegativeButton("취소", null).show();
@@ -334,6 +340,14 @@ public class MainActivity extends Activity {
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
                 != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 4101);
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == 4101 && grantResults.length > 0 && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            alarmSnapshot.clear();
+            syncBoardAlarms();
         }
     }
 
