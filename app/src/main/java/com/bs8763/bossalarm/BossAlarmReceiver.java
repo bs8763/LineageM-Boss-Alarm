@@ -17,6 +17,18 @@ public final class BossAlarmReceiver extends BroadcastReceiver {
         return context.getSharedPreferences("boss_pending_alarms", Context.MODE_PRIVATE);
     }
 
+    static boolean enabled(Context context) {
+        return context.getSharedPreferences("boss_alarm_settings", Context.MODE_PRIVATE)
+            .getBoolean("enabled", false);
+    }
+
+    static boolean setEnabled(Context context, boolean enabled) {
+        boolean saved = context.getSharedPreferences("boss_alarm_settings", Context.MODE_PRIVATE)
+            .edit().putBoolean("enabled", enabled).commit();
+        if (!enabled) cancelAll(context);
+        return saved;
+    }
+
     private static PendingIntent token(Context context, String key, Intent payload, int flags) {
         Intent intent = payload == null ? new Intent() : payload;
         intent.setClass(context, BossAlarmReceiver.class);
@@ -25,6 +37,7 @@ public final class BossAlarmReceiver extends BroadcastReceiver {
     }
 
     static void schedule(Context context, String key, String title, long at, int mask) {
+        if (!enabled(context)) return;
         if (at <= System.currentTimeMillis() || mask < 0 || mask > 3) return;
         if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
                 != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
@@ -60,6 +73,7 @@ public final class BossAlarmReceiver extends BroadcastReceiver {
     }
 
     @Override public void onReceive(Context context, Intent intent) {
+        if (!enabled(context)) return;
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
                 != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
