@@ -1,35 +1,115 @@
-name: Encrypted manual backup
+name: Verify PostgreSQL backup and restore
 on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: isolated-postgresql-restore
+  cancel-in-progress: false
 jobs:
-  backup:
-    # Manual opt-in only: requires encryption passphrase, never uploads plaintext clan data.
+  verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: isolated-test-only
+          POSTGRES_DB: restored
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: 344ba6e309e8d505579121e4e77b76a8813bada9
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Export and encrypt
+      - run: npm ci --ignore-scripts
+      - name: Dump production with read-only settings and restore into the runner
         env:
-          BOSS_APP_URL: ${{ vars.BOSS_APP_URL || 'https://lineagem-boss-alarm.onrender.com' }}
-          ADMIN_TOKEN: ${{ secrets.BOSS_ADMIN_TOKEN }}
-          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+          SOURCE_DATABASE_URL: ${{ secrets.DATABASE_URL || secrets.AIVEN_DATABASE_URL }}
+          SOURCE_CA_CERT: ${{ secrets.AIVEN_CA_CERT }}
+          RESTORE_PORT: ${{ job.services.postgres.ports[5432] }}
         shell: bash
         run: |
           set -euo pipefail
-          test -n "$ADMIN_TOKEN"
-          test -n "$BACKUP_PASSPHRASE"
           umask 077
-          trap 'rm -f /tmp/boss-backup.json' EXIT
-          node scripts/backup.js > /tmp/boss-backup.json
-          gpg --batch --yes --pinentry-mode loopback --passphrase-fd 3 --symmetric --cipher-algo AES256 --output boss-backup.json.gpg /tmp/boss-backup.json 3<<< "$BACKUP_PASSPHRASE"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: encrypted-boss-backup-${{ github.run_id }}
-          path: boss-backup.json.gpg
-          if-no-files-found: error
-          retention-days: 30
+          if [[ -z "$SOURCE_DATABASE_URL" ]]; then
+            echo "::error::No existing DATABASE_URL or AIVEN_DATABASE_URL Actions secret is available."
+            exit 1
+          fi
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          export PGOPTIONS='-c default_transaction_read_only=on'
+          export PGDATABASE
+          if ! PGDATABASE=$(python3 - 2>/dev/null <<'PY'
+          import os
+          from urllib.parse import urlsplit, urlunsplit
+          url = urlsplit(os.environ["SOURCE_DATABASE_URL"])
+          if url.scheme not in ("postgres", "postgresql") or not url.hostname or not url.path.strip("/"):
+              raise SystemExit(1)
+          # Pin TLS and read-only settings. Drop URL parameters that could override either.
+          root = "/backup/source-ca.pem" if os.environ.get("SOURCE_CA_CERT") else "/etc/ssl/certs/ca-certificates.crt"
+          print(urlunsplit((url.scheme, url.netloc, url.path,
+                "sslmode=verify-full&sslrootcert=" + root + "&connect_timeout=15", "")))
+          PY
+          ); then
+            echo "::error::The existing DB secret is not a usable PostgreSQL URI."
+            exit 1
+          fi
+          if [[ -n "$SOURCE_CA_CERT" ]]; then printf '%s\n' "$SOURCE_CA_CERT" > "$work/source-ca.pem"; fi
+          chmod 700 "$work"
+          if ! docker run --rm --network host --user "$(id -u):$(id -g)" -e PGDATABASE -e PGOPTIONS \
+            -v "$work:/backup" postgres:18 pg_dump -Fc --lock-wait-timeout=10s \
+            --no-password --file=/backup/production.dump >"$work/dump.log" 2>&1; then
+            echo "::error::Production dump failed. Check network access, Aiven CA and database read permissions."
+            exit 1
+          fi
+          unset SOURCE_DATABASE_URL SOURCE_CA_CERT PGDATABASE PGOPTIONS
+          test -s "$work/production.dump"
+          export PGDATABASE="postgresql://postgres:isolated-test-only@127.0.0.1:${RESTORE_PORT}/restored"
+          if ! docker run --rm --network host --user "$(id -u):$(id -g)" -e PGDATABASE \
+            -v "$work:/backup:ro" postgres:18 pg_restore --exit-on-error --single-transaction \
+            --no-owner --no-privileges --dbname "$PGDATABASE" /backup/production.dump >"$work/restore.log" 2>&1; then
+            echo "::error::Restore into the isolated PostgreSQL failed."
+            exit 1
+          fi
+          if ! DATABASE_URL="$PGDATABASE" node --input-type=module >"$work/check.log" 2>&1 <<'JS'
+          import pg from 'pg';
+          import {Store} from './src/store.js';
+          import {Service} from './src/service.js';
+          import {createApp} from './server.js';
+          const client = new pg.Client({connectionString:process.env.DATABASE_URL});
+          const store = new Store({requireDatabase:true});
+          let http;
+          try {
+            await client.connect();
+            const snapshot = await client.query('SELECT data FROM boss_state WHERE id=1');
+            if (snapshot.rowCount !== 1) throw Error('Missing production state');
+            await client.query('SELECT count(*) FROM boss_backups');
+            await store.init();
+            const env = {NODE_ENV:'production',CLAN_TOKEN:'local-verification-clan-only',ADMIN_TOKEN:'local-verification-admin-only'};
+            http = createApp(new Service(store),env).listen(0,'127.0.0.1');
+            await new Promise((resolve,reject) => http.once('listening',resolve).once('error',reject));
+            const base = 'http://127.0.0.1:'+http.address().port;
+            const ready = await fetch(base+'/readyz');
+            const board = await fetch(base+'/api/bosses',{headers:{Authorization:'Bearer '+env.CLAN_TOKEN}});
+            if (!ready.ok || !(await ready.json()).persistent || !board.ok || !Array.isArray(await board.json())) {
+              throw Error('Health or authenticated board verification failed');
+            }
+          } finally {
+            if (http) await new Promise(resolve => http.close(resolve));
+            await store.close();
+            await client.end();
+          }
+          JS
+          then
+            echo "::error::Restored data failed target server compatibility checks."
+            exit 1
+          fi
+          echo 'PASS: read-only custom dump, isolated restore, target startup and authenticated board.'
+          echo 'The runner deletes the dump and raw command output. No artifact is uploaded.'
