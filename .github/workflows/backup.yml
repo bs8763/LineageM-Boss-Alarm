@@ -1,35 +1,41 @@
-name: Encrypted manual backup
+name: Publish existing Android 3.1.2 APK
 on:
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
+  actions: read
 jobs:
-  backup:
-    # Manual opt-in only: requires encryption passphrase, never uploads plaintext clan data.
+  publish:
+    if: github.ref == 'refs/heads/ops/publish-android-312'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/download-artifact@v4
         with:
-          node-version: '22'
-      - name: Export and encrypt
-        env:
-          BOSS_APP_URL: ${{ vars.BOSS_APP_URL || 'https://lineagem-boss-alarm.onrender.com' }}
-          ADMIN_TOKEN: ${{ secrets.BOSS_ADMIN_TOKEN }}
-          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+          github-token: ${{ github.token }}
+          run-id: 46801319777
+          name: LineageM-Boss-Alarm-signed-release-b1056812eee2e3ae1b9fc04446231159f99e4155
+          path: ${{ runner.temp }}/signed-apk
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         shell: bash
         run: |
           set -euo pipefail
-          test -n "$ADMIN_TOKEN"
-          test -n "$BACKUP_PASSPHRASE"
-          umask 077
-          trap 'rm -f /tmp/boss-backup.json' EXIT
-          node scripts/backup.js > /tmp/boss-backup.json
-          gpg --batch --yes --pinentry-mode loopback --passphrase-fd 3 --symmetric --cipher-algo AES256 --output boss-backup.json.gpg /tmp/boss-backup.json 3<<< "$BACKUP_PASSPHRASE"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: encrypted-boss-backup-${{ github.run_id }}
-          path: boss-backup.json.gpg
-          if-no-files-found: error
-          retention-days: 30
+          cd "$RUNNER_TEMP/signed-apk"
+          sha256sum -c SHA256SUMS.txt
+          printf '%s  app-release.apk\n' 59575321eb52fd9e6e38f206a586e08affdb3d455ec5a03f3708185bf6ced97b | sha256sum -c
+          grep -Fx source_commit=b1056812eee2e3ae1b9fc04446231159f99e4155 BUILD-INFO.txt
+          mv app-release.apk LineageM-Boss-Alarm-3.1.2-native.apk
+          cat > release-notes.md <<'NOTES'
+          알림을 켠 상태에서 앱이 강제 종료되는 문제를 수정한 Android 업데이트입니다.
+
+          - 패키지 `com.bs8763.bossalarm`, `versionCode 10`, 기존 서명 유지
+          - 3.1.1에서 데이터 삭제 없이 업데이트하는 Android 15 에뮬레이터 테스트 통과
+          - 빌드 커밋 `b1056812eee2e3ae1b9fc04446231159f99e4155`
+          - APK SHA-256 `59575321eb52fd9e6e38f206a586e08affdb3d455ec5a03f3708185bf6ced97b`
+
+          [서명 및 업데이트 검증 로그](https://github.com/bs8763/LineageM-Boss-Alarm/actions/runs/46801319777/job/143188366839)
+          NOTES
+          gh release create v3.1.2-native LineageM-Boss-Alarm-3.1.2-native.apk \
+            --target b1056812eee2e3ae1b9fc04446231159f99e4155 --title '3.1.2-native' --notes-file release-notes.md
