@@ -1,5 +1,6 @@
 package com.bs8763.bossalarm;
 
+import android.Manifest;
 import android.app.AlarmManager;
 import android.app.Notification;
 import android.app.NotificationManager;
@@ -7,59 +8,112 @@ import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
-import android.content.SharedPreferences;
 
-/** Local, best-effort alarms. No exact-alarm permission or credentials required. */
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+/** Stores active alarms across process death and restores their registration after reboot. */
 public final class BossAlarmReceiver extends BroadcastReceiver {
     private static SharedPreferences pendingAlarms(Context context) {
         return context.getSharedPreferences("boss_pending_alarms", Context.MODE_PRIVATE);
     }
 
     static boolean enabled(Context context) {
-        return context.getSharedPreferences("boss_alarm_settings", Context.MODE_PRIVATE)
-            .getBoolean("enabled", false);
+        return BossAlarmPlan.settings(context).getBoolean("enabled", false);
     }
 
     static boolean setEnabled(Context context, boolean enabled) {
-        boolean saved = context.getSharedPreferences("boss_alarm_settings", Context.MODE_PRIVATE)
-            .edit().putBoolean("enabled", enabled).commit();
-        if (!enabled) cancelAll(context);
+        boolean saved = BossAlarmPlan.settings(context).edit().putBoolean("enabled", enabled).commit();
+        if (saved && !enabled) cancelAll(context);
         return saved;
     }
 
-    private static PendingIntent token(Context context, String key, Intent payload, int flags) {
-        Intent intent = payload == null ? new Intent() : payload;
-        intent.setClass(context, BossAlarmReceiver.class);
-        intent.setData(Uri.parse("bossalarm://local/" + Uri.encode(key)));
+    static boolean canNotify(Context context) {
+        if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) return false;
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        return manager != null && manager.areNotificationsEnabled();
+    }
+
+    private static PendingIntent token(Context context, String key, String generation, int flags) {
+        Intent intent = new Intent(context, BossAlarmReceiver.class)
+            .setData(Uri.parse("bossalarm://local/" + Uri.encode(key)))
+            .putExtra("generation", generation);
         return PendingIntent.getBroadcast(context, 0, intent, flags | PendingIntent.FLAG_IMMUTABLE);
     }
 
-    static void schedule(Context context, String key, String title, long at, int mask) {
-        if (!enabled(context)) return;
-        if (at <= System.currentTimeMillis() || mask < 0 || mask > 3) return;
-        if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
-                != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
-        AlarmManager alarms = context.getSystemService(AlarmManager.class);
-        if (alarms == null) return;
-        if (key == null || key.isEmpty() || title == null) return;
-        String generation = java.util.UUID.randomUUID().toString();
-        if (!pendingAlarms(context).edit().putString(key, generation).commit()) return;
-        Intent payload = new Intent().putExtra("title", title).putExtra("mask", mask)
-            .putExtra("generation", generation).putExtra("scheduledAt", at);
+    private static JSONObject parse(Object value) {
+        if (!(value instanceof String text)) return null;
         try {
-            alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at,
-                token(context, key, payload, PendingIntent.FLAG_UPDATE_CURRENT));
+            return new JSONObject(text);
+        } catch (JSONException invalidOrLegacy) {
+            return null;
+        }
+    }
+
+    static void schedule(Context context, String key, String bossId, String name, long at,
+                         int mask, int minutes, boolean oddHour) {
+        if (!enabled(context) || !canNotify(context) || at <= System.currentTimeMillis()) return;
+        SharedPreferences pending = pendingAlarms(context);
+        JSONObject previous = parse(pending.getString(key, null));
+        if (previous != null) {
+            long previousTime = previous.optLong("at");
+            long now = System.currentTimeMillis();
+            if (oddHour && previousTime <= now && previousTime > now - BossAlarmTimes.MAX_DELAY) return;
+            if (previousTime == at && previous.optInt("mask") == mask
+                    && name.equals(previous.optString("name"))) return;
+        }
+
+        String generation = UUID.randomUUID().toString();
+        JSONObject entry = new JSONObject();
+        try {
+            entry.put("generation", generation).put("bossId", bossId).put("name", name)
+                .put("at", at).put("mask", mask).put("minutes", minutes).put("oddHour", oddHour);
+        } catch (JSONException invalidAlarm) {
+            return;
+        }
+        if (!pending.edit().putString(key, entry.toString()).commit()) return;
+        register(context, key, entry);
+    }
+
+    static boolean canScheduleExactly(Context context) {
+        AlarmManager alarms = context.getSystemService(AlarmManager.class);
+        return alarms != null && (Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms());
+    }
+
+    private static void register(Context context, String key, JSONObject entry) {
+        AlarmManager alarms = context.getSystemService(AlarmManager.class);
+        if (alarms == null) {
+            cancel(context, key);
+            return;
+        }
+        long at = entry.optLong("at");
+        PendingIntent alarm = token(context, key, entry.optString("generation"), PendingIntent.FLAG_UPDATE_CURRENT);
+        try {
+            if (canScheduleExactly(context)) {
+                try {
+                    alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, alarm);
+                    return;
+                } catch (SecurityException denied) {
+                    // Exact-alarm access can be revoked between checking and registration.
+                }
+            }
+            alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, alarm);
         } catch (RuntimeException failure) {
-            // Never leave a persisted reservation that Android failed to register.
             cancel(context, key);
             android.util.Log.w("BossAlarm", "Unable to register local alarm", failure);
         }
     }
 
     static void cancel(Context context, String key) {
-        if (key == null || key.isEmpty()) return;
         pendingAlarms(context).edit().remove(key).commit();
         PendingIntent pending = token(context, key, null, PendingIntent.FLAG_NO_CREATE);
         if (pending != null) {
@@ -71,33 +125,56 @@ public final class BossAlarmReceiver extends BroadcastReceiver {
         if (manager != null) manager.cancel(key, 0);
     }
 
-    /** Reconcile persisted board alarms even after the Activity/process was recreated. */
-    static void cancelMissingBoardAlarms(Context context, java.util.Set<String> activeKeys) {
+    static void cancelMissingBoardAlarms(Context context, Set<String> activeKeys) {
         for (String key : pendingAlarms(context).getAll().keySet()) {
             if (key.startsWith("board:") && !activeKeys.contains(key)) cancel(context, key);
         }
     }
 
-    /** Cancel all locally scheduled alarms when the user disables notifications. */
+    static void cancelBoss(Context context, String bossId) {
+        cancel(context, "board:" + bossId);
+        for (int minutes : BossAlarmTimes.LEAD_MINUTES) cancel(context, "board:" + bossId + ":" + minutes);
+    }
+
     static void cancelAll(Context context) {
-        for (String key : pendingAlarms(context).getAll().keySet()) {
-            cancel(context, key);
-        }
-        // Delivered alarms are removed from pendingAlarms; clear those notifications too.
+        for (String key : pendingAlarms(context).getAll().keySet()) cancel(context, key);
         NotificationManager manager = context.getSystemService(NotificationManager.class);
-        if (manager != null && Build.VERSION.SDK_INT >= 26) {
-            for (android.service.notification.StatusBarNotification active : manager.getActiveNotifications()) {
-                String channel = active.getNotification().getChannelId();
-                if (channel != null && channel.startsWith("boss_alarm_")) {
-                    manager.cancel(active.getTag(), active.getId());
-                }
+        if (manager == null) return;
+        for (android.service.notification.StatusBarNotification active : manager.getActiveNotifications()) {
+            String channel = active.getNotification().getChannelId();
+            if (channel != null && channel.startsWith("boss_alarm_")) {
+                manager.cancel(active.getTag(), active.getId());
             }
         }
     }
 
-    // Quiet hours use the device's local clock; equal endpoints mean disabled.
+    static void restore(Context context) {
+        if (!enabled(context) || BossSessionStore.read(context) == null) {
+            cancelAll(context);
+            return;
+        }
+        long now = System.currentTimeMillis();
+        for (Map.Entry<String, ?> saved : pendingAlarms(context).getAll().entrySet()) {
+            JSONObject row = parse(saved.getValue());
+            if (row == null) {
+                cancel(context, saved.getKey());
+            } else if (row.optLong("at") > now - BossAlarmTimes.MAX_DELAY) {
+                register(context, saved.getKey(), row);
+            } else {
+                cancel(context, saved.getKey());
+                if (row.optBoolean("oddHour")) scheduleNextOddHour(context, saved.getKey(), row, now);
+            }
+        }
+    }
+
+    private static void scheduleNextOddHour(Context context, String key, JSONObject entry, long now) {
+        schedule(context, key, entry.optString("bossId"), entry.optString("name"),
+            BossAlarmTimes.nextNecromancer(now), entry.optInt("mask"), 0, true);
+    }
+
+    // Quiet hours use the device's local clock.
     static boolean quietAt(Context context, long time) {
-        SharedPreferences prefs = context.getSharedPreferences("boss_alarm_settings", Context.MODE_PRIVATE);
+        SharedPreferences prefs = BossAlarmPlan.settings(context);
         int start = prefs.getInt("quiet_start", -1);
         int end = prefs.getInt("quiet_end", -1);
         if (start < 0 || start >= 1440 || end < 0 || end >= 1440 || start == end) return false;
@@ -108,30 +185,43 @@ public final class BossAlarmReceiver extends BroadcastReceiver {
     }
 
     @Override public void onReceive(Context context, Intent intent) {
-        if (!enabled(context)) return;
-        if (Build.VERSION.SDK_INT >= 33 &&
-            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
-                != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
-        NotificationManager manager = context.getSystemService(NotificationManager.class);
-        if (manager == null || !manager.areNotificationsEnabled() || intent.getData() == null) return;
+        if (Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())
+                || Intent.ACTION_TIME_CHANGED.equals(intent.getAction())
+                || AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED.equals(intent.getAction())) {
+            restore(context);
+            BossAlarmSync.updateJobs(context, true);
+            return;
+        }
+        if (!enabled(context) || intent.getData() == null) return;
         String key = intent.getData().getLastPathSegment();
+        JSONObject entry = key == null ? null : parse(pendingAlarms(context).getString(key, null));
         String generation = intent.getStringExtra("generation");
-        if (key == null || generation == null ||
-            !generation.equals(pendingAlarms(context).getString(key, null))) return;
+        if (entry == null || generation == null || !generation.equals(entry.optString("generation"))) return;
+
+        long now = System.currentTimeMillis();
+        long scheduledAt = entry.optLong("at");
+        if (scheduledAt > now) {
+            register(context, key, entry);
+            return;
+        }
         if (!pendingAlarms(context).edit().remove(key).commit()) return;
-        // Drop stale alarms delayed by Android idle policy rather than notify after the boss window.
-        long scheduledAt = intent.getLongExtra("scheduledAt", 0L);
-        if (scheduledAt <= 0L || System.currentTimeMillis() - scheduledAt >= 5 * 60 * 1000L) return;
-        if (quietAt(context, scheduledAt) || quietAt(context, System.currentTimeMillis())) return;
-        int mask = intent.getIntExtra("mask", -1);
-        String title = intent.getStringExtra("title");
-        if (mask < 0 || mask > 3 || title == null) return;
+        String bossId = entry.optString("bossId");
+        if (!BossAlarmPlan.settings(context).getBoolean("boss_enabled:" + bossId, true)
+                || BossSessionStore.read(context) == null) return;
+        if (entry.optBoolean("oddHour")) scheduleNextOddHour(context, key, entry, now);
+        BossAlarmSync.updateJobs(context, true);
+        if (scheduledAt <= 0L || now - scheduledAt >= BossAlarmTimes.MAX_DELAY || !canNotify(context)
+                || quietAt(context, scheduledAt) || quietAt(context, now)) return;
+        int mask = entry.optInt("mask", -1);
+        if (mask < 0 || mask > 3) return;
+        int minutes = entry.optInt("minutes");
+        String title = entry.optString("name") + (minutes == 0 ? " 출현" : " 출현 " + minutes + "분 전");
         PendingIntent open = PendingIntent.getActivity(context, 0,
             new Intent(context, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
         Notification notification = new Notification.Builder(context, "boss_alarm_" + mask)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle(title).setContentText("보스 출현 알림")
             .setContentIntent(open).setAutoCancel(true).build();
-        manager.notify(key, 0, notification);
+        context.getSystemService(NotificationManager.class).notify(key, 0, notification);
     }
 }

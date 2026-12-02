@@ -77,7 +77,7 @@ export async function startDiscord(service,env=process.env){
   if(!commandName){console.warn('Discord interaction ignored:',JSON.stringify({name:i.commandName,knownCommand:commandDefinitions(testMode).some(c=>c.name===i.commandName),guildMatch:i.guildId===env.DISCORD_GUILD_ID,channelMatch:i.channelId===env.DISCORD_CHANNEL_ID}));return;}
   if(!allowed(i)){console.warn('Discord interaction rejected: wrong guild');return i.reply({content:'설정된 혈맹 서버에서만 사용 가능합니다',ephemeral:true});}
   try{console.log('Discord interaction handling:',commandName);await i.deferReply({ephemeral:testMode||['보스초기화','서버오픈','서버오픈취소'].includes(commandName)});
-   if(commandName==='보스목록'){const s=await service.read();const list=[...s.bosses].sort((a,b)=>(a.time||'z').localeCompare(b.time||'z'));const lines=list.map(format);let chunk='⚔️ 혈맹 보스탐 (한국시간)\n';const chunks=[];for(const line of lines){if(chunk.length+line.length>1800){chunks.push(chunk);chunk='';}chunk+=line+'\n';}chunks.push(chunk);await i.editReply(chunks.shift());for(const content of chunks)await i.followUp(content);}
+   if(commandName==='보스목록'){const s=await service.read();const list=s.bosses.filter(b=>!b.deleted&&!b.hidden).sort((a,b)=>(a.time||'z').localeCompare(b.time||'z'));const lines=list.map(format);let chunk='⚔️ 혈맹 보스탐 (한국시간)\n';const chunks=[];for(const line of lines){if(chunk.length+line.length>1800){chunks.push(chunk);chunk='';}chunk+=line+'\n';}chunks.push(chunk);await i.editReply(chunks.shift());for(const content of chunks)await i.followUp(content);}
    else if(commandName==='서버오픈')await i.editReply(await handleServerOpenCommand(i,service,admins));
    else if(commandName==='서버오픈취소')await i.editReply(await handleServerOpenUndoCommand(i,service,admins));
    else if(commandName==='보스초기화'){
@@ -117,7 +117,7 @@ export async function startDiscord(service,env=process.env){
     for(const e of pending){if(now-Date.parse(e.at)>(String(e.id).startsWith('alarm-')?90000:6*3600000)){e.sentAt='expired';continue;}
      try{const b=s.bosses.find(b=>b.id===e.bossId);
      // Revalidate at delivery time: a cut, miss or server-open can change the spawn after queueing.
-     if(String(e.id).startsWith('alarm-')&&(!b||b.time!==e.time)){e.sentAt='superseded';continue;}
+     if(b?.hidden||(String(e.id).startsWith('alarm-')&&(s.maintenance||!b||b.deleted||b.time!==e.time))){e.sentAt='superseded';continue;}
      const content=formatBossEvent(e,b);if(content===null){e.sentAt='superseded';continue;}await channel.send({content,allowedMentions:{parse:[]}});e.sentAt=new Date().toISOString();}catch{e.attempts++;break;}}
     s.outbox=s.outbox.slice(-1000);return null;
    });

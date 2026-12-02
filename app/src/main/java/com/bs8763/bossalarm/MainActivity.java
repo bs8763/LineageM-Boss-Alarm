@@ -1,6 +1,7 @@
 package com.bs8763.bossalarm;
 
 import android.app.Activity;
+import android.provider.Settings;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.os.Build;
@@ -11,6 +12,17 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.webkit.WebResourceResponse;
+import android.webkit.WebMessage;
+import android.webkit.WebMessagePort;
+import android.webkit.ValueCallback;
+import java.io.ByteArrayInputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.util.Collections;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 import java.io.IOException;
 import android.webkit.WebSettings;
 import android.webkit.SslErrorHandler;
@@ -19,23 +31,15 @@ import android.net.Uri;
 import android.content.Intent;
 import android.widget.Toast;
 
-/**
- * Android shell for the same HTTPS clan board used by the Discord bot.
- * No JavaScript bridge, credential storage, or cleartext fallback.
- */
+/** Android shell serving its bundled board UI with a same-origin HTTPS API. */
 public class MainActivity extends Activity {
+    private static final int EXPORT_REQUEST = 4104;
+    private static final int IMPORT_REQUEST = 4105;
     private WebView board;
     private String origin;
-    private final android.os.Handler alarmHandler = new android.os.Handler(android.os.Looper.getMainLooper());
-    private final java.util.Map<String, String> alarmSnapshot = new java.util.HashMap<>();
-    private boolean alarmPolling;
-    private final Runnable alarmPoll = new Runnable() {
-        @Override public void run() {
-            if (!alarmPolling) return;
-            syncBoardAlarms();
-            alarmHandler.postDelayed(this, 15000L);
-        }
-    };
+    private WebMessagePort sessionPort;
+    private String pendingExport;
+    private ValueCallback<Uri[]> importCallback;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -47,6 +51,7 @@ public class MainActivity extends Activity {
             return;
         }
         createBossNotificationChannels();
+        BossAlarmReceiver.restore(this);
         board = new WebView(this);
         board.setBackgroundColor(0xff09090c);
         board.getSettings().setJavaScriptEnabled(true);
@@ -68,14 +73,18 @@ public class MainActivity extends Activity {
                 else if ("/app.js".equals(path)) { name = "app.js"; mime = "application/javascript"; }
                 else if ("/boss-icon.svg".equals(path)) { name = "boss-icon.svg"; mime = "image/svg+xml"; }
                 else if ("/manifest.webmanifest".equals(path)) { name = "manifest.webmanifest"; mime = "application/manifest+json"; }
-                else if (path != null && path.matches("^/boss-portraits/[^/\\\\]+\\.(webp|png|jpg|jpeg)$")) {
-                    name = path.substring(1);
-                    String extension = name.substring(name.lastIndexOf('.') + 1);
-                    mime = "jpg".equals(extension) || "jpeg".equals(extension) ? "image/jpeg" : "image/" + extension;
-                }
                 else return null; // API requests remain on the configured HTTPS server.
-                try { return new WebResourceResponse(mime, "UTF-8", getAssets().open(name)); }
-                catch (IOException e) { return null; }
+                try {
+                    if ("text/html".equals(mime)) {
+                        return new WebResourceResponse(mime, "UTF-8", 200, "OK", Collections.singletonMap(
+                            "Content-Security-Policy", "default-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"),
+                            getAssets().open(name));
+                    }
+                    return new WebResourceResponse(mime, "UTF-8", getAssets().open(name));
+                } catch (IOException error) {
+                    return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", Collections.emptyMap(),
+                        new ByteArrayInputStream(new byte[0]));
+                }
             }
 
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -90,13 +99,31 @@ public class MainActivity extends Activity {
                     }
                     return true;
                 }
-                if (sameOrigin(uri)) return false;
-                if ("https".equalsIgnoreCase(uri.getScheme())) {
+                if (request.isForMainFrame() && isBundledPage(uri)) return false;
+                if (request.isForMainFrame() && request.hasGesture() && "https".equalsIgnoreCase(uri.getScheme())) {
                     try { startActivity(new Intent(Intent.ACTION_VIEW, uri)); }
                     catch (Exception e) { Toast.makeText(MainActivity.this, "외부 링크를 열 수 없습니다.", Toast.LENGTH_SHORT).show(); }
                 }
                 return true;
             }
+            @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                closeSessionPort();
+            }
+
+            @Override public void onPageFinished(WebView view, String url) {
+                if (sessionPort != null || !isBundledPage(url) || !isBundledPage(view.getUrl())) return;
+                WebMessagePort[] channel = view.createWebMessageChannel();
+                sessionPort = channel[0];
+                sessionPort.setWebMessageCallback(new WebMessagePort.WebMessageCallback() {
+                    @Override public void onMessage(WebMessagePort port, WebMessage message) {
+                        if (port == sessionPort && isBundledPage(view.getUrl())) {
+                            handleBoardMessage(port, message.getData());
+                        }
+                    }
+                });
+                view.postWebMessage(new WebMessage("bossalarm-session", new WebMessagePort[]{channel[1]}), Uri.parse(origin));
+            }
+
             @Override public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
                 handler.cancel();
                 new AlertDialog.Builder(MainActivity.this)
@@ -105,112 +132,139 @@ public class MainActivity extends Activity {
                     .setPositiveButton("확인", null).show();
             }
         });
-        board.setWebChromeClient(new WebChromeClient());
+        board.setWebChromeClient(new WebChromeClient() {
+            @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
+                                                        FileChooserParams params) {
+                if (!isBundledPage(view.getUrl()) || importCallback != null) {
+                    callback.onReceiveValue(null);
+                    return true;
+                }
+                importCallback = callback;
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("application/json");
+                try {
+                    startActivityForResult(intent, IMPORT_REQUEST);
+                } catch (android.content.ActivityNotFoundException unavailable) {
+                    importCallback = null;
+                    callback.onReceiveValue(null);
+                    Toast.makeText(MainActivity.this, "파일을 선택할 수 없습니다.", Toast.LENGTH_SHORT).show();
+                }
+                return true;
+            }
+        });
         setContentView(board);
         board.loadUrl(origin + "/");
     }
 
     @Override protected void onResume() {
         super.onResume();
-        alarmPolling = true;
-        alarmHandler.removeCallbacks(alarmPoll);
-        alarmHandler.post(alarmPoll);
+        BossAlarmSync.updateJobs(this, true);
     }
 
-    @Override protected void onPause() {
-        alarmPolling = false;
-        alarmHandler.removeCallbacks(alarmPoll);
-        super.onPause();
-    }
-
-    // Read only the authenticated board's in-memory boss times, never its password.
-    private void syncBoardAlarms() {
-        if (board == null || !BossAlarmReceiver.enabled(this)) {
-            alarmSnapshot.clear();
-            return;
+    private void closeSessionPort() {
+        if (sessionPort != null) {
+            sessionPort.close();
+            sessionPort = null;
         }
-        if (!sameOrigin(Uri.parse(board.getUrl() == null ? "" : board.getUrl()))) return;
-        board.evaluateJavascript("(function(){try{if(typeof key==='undefined'||!key)return 'logged-out';"
-            + "if(typeof bosses==='undefined'||!Array.isArray(bosses))return null;"
-            + "return bosses.map(b=>({id:String(b.id),name:String(b.name),time:b.time?Date.parse(b.time):null}));"
-            + "}catch(e){return null;}})()", value -> {
-            if (!alarmPolling || board == null || !BossAlarmReceiver.enabled(this)) return;
-            if (!sameOrigin(Uri.parse(board.getUrl() == null ? "" : board.getUrl()))) return;
-            if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
-                    != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
-            if ("\"logged-out\"".equals(value)) {
-                BossAlarmReceiver.cancelAll(this);
-                alarmSnapshot.clear();
-                return;
-            }
-            if (value == null || "null".equals(value)) return;
-            try {
-                org.json.JSONArray rows = new org.json.JSONArray(value);
-                if (rows.length() > 256) return;
-                android.content.SharedPreferences prefs = getSharedPreferences("boss_alarm_settings", MODE_PRIVATE);
-                int lead = prefs.getInt("lead_minutes", 0);
-                if (lead != 0 && lead != 1 && lead != 5 && lead != 10 && lead != 30) lead = 0;
-                int mask = prefs.getInt("channel_mask", 3);
-                if (mask < 0 || mask > 3) mask = 3;
-                long now = System.currentTimeMillis();
-                java.util.Map<String, String> next = new java.util.HashMap<>();
-                for (int i = 0; i < rows.length(); i++) {
-                    org.json.JSONObject row = rows.getJSONObject(i);
-                    String id = row.getString("id"), name = row.getString("name");
-                    if (id.isEmpty() || id.length() > 128 || name.length() > 128) continue;
-                    if (!prefs.getBoolean("boss_enabled:" + id, true)) continue;
-                    long spawn = row.optLong("time", 0L);
-                    int minutes = lead;
-                    if ("네크로맨서".equals(name)) {
-                        java.util.Calendar kst = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("Asia/Seoul"));
-                        kst.setTimeInMillis(now);
-                        kst.set(java.util.Calendar.MINUTE, 0);
-                        kst.set(java.util.Calendar.SECOND, 0);
-                        kst.set(java.util.Calendar.MILLISECOND, 0);
-                        do { kst.add(java.util.Calendar.HOUR_OF_DAY, 1); }
-                        while (kst.get(java.util.Calendar.HOUR_OF_DAY) % 2 == 0);
-                        spawn = kst.getTimeInMillis();
-                        minutes = 0;
-                    }
-                    long at = spawn - minutes * 60000L;
-                    if (at <= now || at > now + 366L * 86400000L) continue;
-                    String alarmKey = "board:" + id;
-                    String signature = at + ":" + mask + ":" + name;
-                    next.put(alarmKey, signature);
-                    if (!signature.equals(alarmSnapshot.get(alarmKey))) {
-                        BossAlarmReceiver.schedule(this, alarmKey, name + (minutes == 0 ? " 출현" : " 출현 " + minutes + "분 전"), at, mask);
+    }
+
+    private void handleBoardMessage(WebMessagePort port, String raw) {
+        if (raw == null || raw.length() > 2_000_000) return;
+        try {
+            JSONObject message = new JSONObject(raw);
+            switch (message.getString("action")) {
+                case "read" -> {
+                    String session = BossSessionStore.read(this);
+                    JSONObject response = new JSONObject()
+                        .put("session", session == null ? JSONObject.NULL : session)
+                        .put("version", BuildConfig.VERSION_NAME).put("versionCode", BuildConfig.VERSION_CODE);
+                    port.postMessage(new WebMessage(response.toString()));
+                }
+                case "save" -> {
+                    if (BossSessionStore.save(this, message.getString("session"))) {
+                        BossAlarmSync.updateJobs(this, false);
+                    } else {
+                        Toast.makeText(this, "자동 로그인 정보를 저장할 수 없습니다.", Toast.LENGTH_SHORT).show();
                     }
                 }
-                BossAlarmReceiver.cancelMissingBoardAlarms(this, next.keySet());
-                alarmSnapshot.clear();
-                alarmSnapshot.putAll(next);
-            } catch (org.json.JSONException ignored) {
-                // Keep the last valid schedule on malformed or incomplete board data.
+                case "clear" -> BossAlarmSync.clearSession(this);
+                case "syncAlarms" -> {
+                    if (BossSessionStore.read(this) != null) {
+                        BossAlarmSync.apply(this, message.getJSONArray("bosses"), message.optBoolean("maintenance"),
+                            message.optString("serverTime", null));
+                    }
+                }
+                case "exportCsv" -> exportDocument(message.getString("csv"), "text/csv", "boss-history-", ".csv");
+                case "exportBackup" -> exportDocument(message.getString("backup"), "application/json", "boss-backup-", ".json");
+                default -> { }
             }
-        });
+        } catch (JSONException invalid) {
+            android.util.Log.w("BossAlarm", "Invalid board message");
+        }
+    }
+
+    private void exportDocument(String content, String mime, String prefix, String extension) {
+        if (pendingExport != null || BossSessionStore.read(this) == null) return;
+        pendingExport = content;
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType(mime).putExtra(Intent.EXTRA_TITLE, prefix + LocalDate.now() + extension);
+        try {
+            startActivityForResult(intent, EXPORT_REQUEST);
+        } catch (android.content.ActivityNotFoundException unavailable) {
+            pendingExport = null;
+            Toast.makeText(this, "저장할 파일 위치를 선택할 수 없습니다.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == IMPORT_REQUEST && importCallback != null) {
+            ValueCallback<Uri[]> callback = importCallback;
+            importCallback = null;
+            callback.onReceiveValue(resultCode == RESULT_OK && data != null && data.getData() != null
+                ? new Uri[]{data.getData()} : null);
+        }
+        if (requestCode != EXPORT_REQUEST) return;
+        String content = pendingExport;
+        pendingExport = null;
+        if (content == null || resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        Uri target = data.getData();
+        new Thread(() -> {
+            String result;
+            try (OutputStream output = getContentResolver().openOutputStream(target)) {
+                if (output == null) throw new IOException("Unable to open selected document");
+                output.write(content.getBytes(StandardCharsets.UTF_8));
+                result = "파일을 저장했습니다.";
+            } catch (IOException | SecurityException failure) {
+                result = "파일을 저장할 수 없습니다.";
+            }
+            String status = result;
+            runOnUiThread(() -> Toast.makeText(this, status, Toast.LENGTH_SHORT).show());
+        }, "boss-export").start();
     }
 
     private void showBossAlarmSettings() {
         boolean enabled = BossAlarmReceiver.enabled(this);
         new AlertDialog.Builder(this)
             .setTitle("전체 보스 알림")
-            .setMessage(enabled ? "현재 ON · 앱 실행 중 출현 시간 동기화" : "현재 OFF · 자동 멍과 서버 동기화는 유지됩니다.")
+            .setMessage(enabled ? "현재 ON · 백그라운드에서도 출현 시간 동기화" : "현재 OFF · 자동 멍과 서버 동기화는 유지됩니다.")
             .setPositiveButton(enabled ? "OFF" : "ON", (dialog, which) -> {
                 boolean saved = BossAlarmReceiver.setEnabled(this, !enabled);
                 if (saved) {
-                    alarmSnapshot.clear();
                     if (!enabled) requestBossNotificationPermission();
-                    syncBoardAlarms();
+                    BossAlarmSync.reapply(this);
+                    BossAlarmSync.updateJobs(this, !enabled);
                 }
                 Toast.makeText(this, saved ? (!enabled ? "알림 설정 ON" : "알림 설정 OFF") : "설정 저장 실패", Toast.LENGTH_SHORT).show();
             })
             .setNeutralButton("세부 설정", (dialog, which) -> new AlertDialog.Builder(this)
                 .setTitle("보스 알림 세부 설정")
-                .setItems(new String[]{"알림 시간", "소리 및 진동", "보스별 알림", "방해금지 시간"}, (d, index) -> {
+                .setItems(new String[]{"알림 시간", "소리 및 진동", "보스별 알림", "방해금지 시간", "정확한 알림 권한"}, (d, index) -> {
                     if (index == 0) showAlarmLeadSettings();
                     else if (index == 1) showAlarmSoundSettings();
                     else if (index == 2) showIndividualAlarmSettings();
-                    else showQuietHoursSettings();
+                    else if (index == 3) showQuietHoursSettings();
+                    else requestExactAlarmPermission();
                 }).setNegativeButton("닫기", null).show())
             .setNegativeButton("닫기", null).show();
     }
@@ -241,63 +295,75 @@ public class MainActivity extends Activity {
     }
 
     private void showIndividualAlarmSettings() {
-        if (board == null || !sameOrigin(Uri.parse(board.getUrl() == null ? "" : board.getUrl()))) return;
-        board.evaluateJavascript("(function(){try{if(typeof key==='undefined'||!key||typeof bosses==='undefined')return null;return bosses.map(b=>({id:String(b.id),name:String(b.name)}));}catch(e){return null;}})()", value -> {
-            if (isFinishing() || isDestroyed() || board == null || !sameOrigin(Uri.parse(board.getUrl() == null ? "" : board.getUrl()))) return;
-            try {
-                org.json.JSONArray rows = new org.json.JSONArray(value);
-                if (rows.length() == 0 || rows.length() > 256) return;
-                java.util.ArrayList<String> ids = new java.util.ArrayList<>();
-                java.util.ArrayList<String> labels = new java.util.ArrayList<>();
-                android.content.SharedPreferences prefs = getSharedPreferences("boss_alarm_settings", MODE_PRIVATE);
-                for (int i = 0; i < rows.length(); i++) {
-                    org.json.JSONObject row = rows.getJSONObject(i);
-                    String id = row.getString("id"), name = row.getString("name");
-                    if (id.isEmpty() || id.length() > 128 || name.length() > 128 || ids.contains(id)) continue;
-                    ids.add(id);
-                    labels.add(name);
-                }
-                boolean[] checked = new boolean[ids.size()];
-                for (int i = 0; i < ids.size(); i++) checked[i] = prefs.getBoolean("boss_enabled:" + ids.get(i), true);
-                new AlertDialog.Builder(this).setTitle("보스별 알림")
-                    .setMultiChoiceItems(labels.toArray(new String[0]), checked, (d, i, on) -> checked[i] = on)
-                    .setPositiveButton("저장", (d, w) -> {
-                        android.content.SharedPreferences.Editor edit = prefs.edit();
-                        for (int i = 0; i < ids.size(); i++) edit.putBoolean("boss_enabled:" + ids.get(i), checked[i]);
-                        if (edit.commit()) {
-                            for (int i = 0; i < ids.size(); i++) {
-                                if (!checked[i]) {
-                                    String alarmKey = "board:" + ids.get(i);
-                                    BossAlarmReceiver.cancel(this, alarmKey);
-                                    alarmSnapshot.remove(alarmKey);
-                                }
-                            }
-                            syncBoardAlarms();
-                        } else Toast.makeText(this, "설정 저장 실패", Toast.LENGTH_SHORT).show();
-                    }).setNegativeButton("취소", null).show();
-            } catch (org.json.JSONException | NullPointerException e) {
-                Toast.makeText(this, "보스 목록을 불러올 수 없습니다.", Toast.LENGTH_SHORT).show();
+        JSONArray rows = BossAlarmSync.currentBosses();
+        if (rows == null || rows.length() == 0) {
+            Toast.makeText(this, "보스 목록을 불러올 수 없습니다.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        java.util.ArrayList<String> ids = new java.util.ArrayList<>();
+        java.util.ArrayList<String> labels = new java.util.ArrayList<>();
+        android.content.SharedPreferences prefs = BossAlarmPlan.settings(this);
+        try {
+            for (int i = 0; i < rows.length(); i++) {
+                JSONObject row = rows.getJSONObject(i);
+                String id = row.getString("id"), name = row.getString("name");
+                if (id.isEmpty() || id.length() > 128 || name.length() > 128 || ids.contains(id) || row.optBoolean("hidden")) continue;
+                ids.add(id);
+                labels.add(name);
             }
-        });
+        } catch (JSONException invalid) {
+            Toast.makeText(this, "보스 목록을 불러올 수 없습니다.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        boolean[] checked = new boolean[ids.size()];
+        for (int i = 0; i < ids.size(); i++) checked[i] = prefs.getBoolean("boss_enabled:" + ids.get(i), true);
+        new AlertDialog.Builder(this).setTitle("보스별 알림")
+            .setMultiChoiceItems(labels.toArray(new String[0]), checked, (d, i, on) -> checked[i] = on)
+            .setPositiveButton("저장", (d, w) -> {
+                android.content.SharedPreferences.Editor edit = prefs.edit();
+                for (int i = 0; i < ids.size(); i++) edit.putBoolean("boss_enabled:" + ids.get(i), checked[i]);
+                if (edit.commit()) {
+                    for (int i = 0; i < ids.size(); i++) {
+                        if (!checked[i]) BossAlarmReceiver.cancelBoss(this, ids.get(i));
+                    }
+                    BossAlarmSync.reapply(this);
+                } else Toast.makeText(this, "설정 저장 실패", Toast.LENGTH_SHORT).show();
+            }).setNegativeButton("취소", null).show();
     }
 
     private void showAlarmLeadSettings() {
-        android.content.SharedPreferences prefs = getSharedPreferences("boss_alarm_settings", MODE_PRIVATE);
+        android.content.SharedPreferences prefs = BossAlarmPlan.settings(this);
         String[] labels = {"30분 전", "10분 전", "5분 전", "1분 전", "정각"};
-        int[] minutes = {30, 10, 5, 1, 0};
-        int selected = prefs.getInt("lead_minutes", 0);
-        int index = 4;
-        for (int i = 0; i < minutes.length; i++) if (minutes[i] == selected) index = i;
-        final int[] choice = {index};
-        new AlertDialog.Builder(this)
-            .setTitle("보스 알림 시간")
-            .setSingleChoiceItems(labels, index, (dialog, which) -> choice[0] = which)
-            .setPositiveButton("저장", (dialog, which) -> {
-                boolean saved = prefs.edit().putInt("lead_minutes", minutes[choice[0]]).commit();
-                if (saved) syncBoardAlarms();
+        int current = BossAlarmPlan.leadMask(prefs);
+        boolean[] checked = new boolean[labels.length];
+        for (int i = 0; i < labels.length; i++) checked[i] = (current & (1 << i)) != 0;
+        new AlertDialog.Builder(this).setTitle("보스 알림 시간")
+            .setMultiChoiceItems(labels, checked, (d, i, on) -> checked[i] = on)
+            .setPositiveButton("저장", (d, w) -> {
+                int selected = 0;
+                for (int i = 0; i < checked.length; i++) {
+                    if (checked[i]) selected |= 1 << i;
+                }
+                boolean saved = prefs.edit().putInt("lead_mask", selected).commit();
+                if (saved) BossAlarmSync.reapply(this);
                 Toast.makeText(this, saved ? "알림 시간 저장" : "설정 저장 실패", Toast.LENGTH_SHORT).show();
             })
             .setNegativeButton("취소", null).show();
+    }
+
+    private void requestExactAlarmPermission() {
+        if (BossAlarmReceiver.canScheduleExactly(this)) {
+            Toast.makeText(this, "정확한 알림 권한 ON", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 31) {
+            try {
+                startActivity(new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                    Uri.parse("package:" + getPackageName())));
+            } catch (android.content.ActivityNotFoundException unavailable) {
+                Toast.makeText(this, "정확한 알림 설정을 열 수 없습니다.", Toast.LENGTH_SHORT).show();
+            }
+        }
     }
 
     private void showAlarmSoundSettings() {
@@ -310,7 +376,7 @@ public class MainActivity extends Activity {
             .setSingleChoiceItems(labels, choice[0], (dialog, which) -> choice[0] = which)
             .setPositiveButton("저장", (dialog, which) -> {
                 boolean saved = prefs.edit().putInt("channel_mask", choice[0]).commit();
-                if (saved) syncBoardAlarms();
+                if (saved) BossAlarmSync.reapply(this);
                 Toast.makeText(this, saved ? "소리 및 진동 설정 저장" : "설정 저장 실패", Toast.LENGTH_SHORT).show();
             })
             .setNegativeButton("취소", null).show();
@@ -344,9 +410,17 @@ public class MainActivity extends Activity {
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == 4101 && grantResults.length > 0 && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            alarmSnapshot.clear();
-            syncBoardAlarms();
+            BossAlarmSync.reapply(this);
+            BossAlarmSync.updateJobs(this, true);
         }
+    }
+
+    private boolean isBundledPage(String url) {
+        return url != null && isBundledPage(Uri.parse(url));
+    }
+
+    private boolean isBundledPage(Uri uri) {
+        return sameOrigin(uri) && ("/".equals(uri.getPath()) || "/index.html".equals(uri.getPath()));
     }
 
     private boolean sameOrigin(Uri uri) {
@@ -363,6 +437,8 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        closeSessionPort();
+        if (importCallback != null) importCallback.onReceiveValue(null);
         if (board != null) { board.destroy(); board = null; }
         super.onDestroy();
     }

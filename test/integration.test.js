@@ -53,3 +53,98 @@ test('PostgreSQL persists across clients, rolls back and serializes competing in
  assert.equal(restored.bosses.find(x=>x.id===applied.updated[0].id).time,beforeOpen.bosses.find(x=>x.id===applied.updated[0].id).time);
  }finally{await a.close();await b.close();}
 });
+
+test('signed sessions survive reconnect and revoke on a role password change',async()=>{
+ const settings={...env};
+ const service={store:{pool:null},read:async()=>({revision:1})};
+ const server=createApp(service,settings).listen(0,'127.0.0.1');
+ await new Promise(resolve=>server.once('listening',resolve));
+ const request=(token,method='GET')=>fetch('http://127.0.0.1:'+server.address().port+'/api/session',{
+  method,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+  body:method==='POST'?'{}':undefined
+ });
+ try{
+  const clan=await (await request(settings.CLAN_TOKEN,'POST')).json();
+  const admin=await (await request(settings.ADMIN_TOKEN,'POST')).json();
+  assert.match(clan.token,/^s1\.clan\./);
+  assert.equal(clan.admin,false);
+  assert.equal(admin.admin,true);
+  assert.equal((await request(admin.token)).status,200);
+  assert.equal((await request(clan.token,'POST')).status,401);
+  assert.equal((await request(clan.token.replace('.clan.','.admin.'))).status,401);
+  settings.CLAN_TOKEN='rotated-clan-test-'.repeat(3);
+  assert.equal((await request(clan.token)).status,401);
+  assert.equal((await request(env.CLAN_TOKEN)).status,401);
+  assert.equal((await request(admin.token)).status,200);
+  assert.equal((await request(settings.CLAN_TOKEN)).status,200);
+ }finally{await new Promise(resolve=>server.close(resolve));}
+});
+
+test('admin changes are audited, versioned, persistent and visible to Discord service',async()=>{
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'boss-admin-'));
+ const file=path.join(dir,'state.json');
+ const store=new Store({url:'',file});
+ const service=new Service(store);
+ await store.init();
+ const server=createApp(service,env).listen(0,'127.0.0.1');
+ await new Promise(resolve=>server.once('listening',resolve));
+ const request=(path,method='GET',body,token=env.ADMIN_TOKEN)=>fetch('http://127.0.0.1:'+server.address().port+path,{
+  method,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json','X-Boss-Actor':encodeURIComponent('당번')},
+  body:body===undefined?undefined:JSON.stringify(body)
+ });
+ try{
+  const create=await request('/api/admin/bosses','POST',{name:'검증 보스',intervalMinutes:120,autoMiss:false});
+  assert.equal(create.status,201);
+  const boss=await create.json();
+  const oldSpawn=new Date(Date.now()-30*60000).toISOString();
+  const scheduled=await request('/api/bosses/'+boss.id+'/action','POST',{action:'schedule',time:oldSpawn,expectedVersion:boss.version});
+  assert.equal(scheduled.status,200);
+  const active=await scheduled.json();
+  assert.equal((await service.read()).bosses.find(row=>row.id===boss.id).time,oldSpawn);
+  assert.equal((await request('/api/admin/bosses/bulk','POST',{changes:[
+   {id:boss.id,hidden:true,expectedVersion:active.version},
+   {id:'boss-01',mapNumber:'new',expectedVersion:99999}
+  ]})).status,409);
+  assert.equal((await service.read()).bosses.find(row=>row.id===boss.id).hidden,undefined);
+  const bulk=await request('/api/admin/bosses/bulk','POST',{changes:[{id:boss.id,hidden:true,expectedVersion:active.version}]});
+  assert.equal(bulk.status,200);
+  const [hidden]=await bulk.json();
+  const clanBoard=await request('/api/bosses','GET',undefined,env.CLAN_TOKEN);
+  assert.equal((await clanBoard.json()).some(row=>row.id===boss.id),false);
+  assert.equal(clanBoard.headers.get('X-Boss-Maintenance'),'false');
+  assert.ok(Number.isFinite(Date.parse(clanBoard.headers.get('X-Boss-Server-Time'))));
+  assert.equal((await request('/api/admin/maintenance','PATCH',{enabled:true})).status,200);
+  await assert.rejects(service.action({id:'boss-01',action:'cut',actor:'discord:test'}),error=>error.status===423);
+  assert.deepEqual(await store.schedule(),[]);
+  assert.equal((await request('/api/bosses/boss-01/action','POST',{action:'cut'},env.CLAN_TOKEN)).status,423);
+  const backup=await (await request('/api/admin/backup')).json();
+  assert.equal((await request('/api/admin/bosses/'+boss.id+'?expectedVersion='+active.version,'DELETE')).status,409);
+  assert.equal((await request('/api/admin/bosses/'+boss.id+'?expectedVersion='+hidden.version,'DELETE')).status,200);
+  assert.equal((await request('/api/admin/bosses/boss-01','DELETE')).status,200);
+  const adminBoard=await request('/api/bosses');
+  assert.equal(adminBoard.headers.get('X-Boss-Maintenance'),'true');
+  assert.equal((await adminBoard.json()).some(row=>[boss.id,'boss-01'].includes(row.id)),false);
+  const reopened=new Store({url:'',file});
+  await reopened.init();
+  try{
+   const saved=await new Service(reopened).read();
+   assert.equal(saved.maintenance,true);
+   assert.equal(saved.bosses.find(row=>row.id===boss.id).deleted,true);
+   assert.equal(saved.bosses.find(row=>row.id==='boss-01').deleted,true);
+  }finally{await reopened.close();}
+  const audit=await (await request('/api/admin/audit')).json();
+  assert.ok(audit.some(row=>row.action==='maintenance'&&row.actor==='web:admin:당번'));
+  assert.ok(audit.some(row=>row.action==='configure'&&row.settings.hidden&&row.previousSettings.hidden===false));
+  const csv=await request('/api/history.csv','GET',undefined,env.CLAN_TOKEN);
+  assert.equal(csv.status,200);
+  const exported=await csv.text();
+  assert.match(exported,/시간 \(KST\)/);
+  assert.doesNotMatch(exported,/검증 보스/);
+  assert.equal((await request('/api/admin/restore','POST',{confirm:'RESTORE',snapshot:backup})).status,200);
+  assert.equal((await service.read()).bosses.find(row=>row.id===boss.id).deleted,false);
+ }finally{
+  await new Promise(resolve=>server.close(resolve));
+  await store.close();
+  await fs.rm(dir,{recursive:true,force:true});
+ }
+});

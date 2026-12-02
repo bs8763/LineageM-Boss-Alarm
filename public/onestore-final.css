@@ -172,3 +172,26 @@ header.onestore-hero>.onestore-hero-copy{min-width:0;flex:1}
 #board nav.bottom-nav button span{max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #board{padding-bottom:calc(112px + env(safe-area-inset-bottom,0px))}
 main{padding-bottom:calc(112px + env(safe-area-inset-bottom,0px))}
+
+#alertSection,#settingsSection{
+ background:linear-gradient(165deg,#26151c,#130e12);
+ border-color:var(--on-panel-edge);
+ scroll-margin-top:92px;
+ scroll-margin-bottom:112px;
+}
+.checkbox-label:has(input[type=checkbox]),#alertSection label:has(input[type=checkbox]){
+ display:flex;
+ align-items:center;
+ gap:10px;
+}
+.checkbox-label input[type=checkbox],#alertSection input[type=checkbox]{
+ width:1.15em;
+ height:1.15em;
+ margin:0;
+ accent-color:#bb7548;
+}
+#settingsSection label select{display:block;margin-top:6px}
+#settingsSection a,.action-link{color:#ffe0a1}
+.action-link{display:inline-block;padding:10px 12px;border-radius:8px;margin:4px}
+:root[data-font="115"] :is(p,label,.hint,.record,.boss .badge){font-size:1em}
+:root[data-font="130"] :is(p,label,.hint,.record,.boss .badge){font-size:1.15em}

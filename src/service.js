@@ -1,7 +1,7 @@
-import {advance,act,configure,reset,restore,migrateLegacy,undo,serverOpen,serverOpenPlan,DomainError,GRACE} from './domain.js';
+import {advance,act,configure,addBoss,deleteBoss,setMaintenance,reset,restore,migrateLegacy,undo,serverOpen,serverOpenPlan,DomainError,GRACE} from './domain.js';
 export class Service {
  constructor(store){this.store=store;}
- async tick(){const bosses=await this.store.schedule(),now=Date.now();const due=(bosses||[]).some(b=>{if(b.id==='boss-21'||!b.time)return false;const t=Date.parse(b.time);if(!Number.isFinite(t))return false;const hasSchedule=Boolean(b.intervalMinutes)||(Array.isArray(b.fixedKstMinutes)&&b.fixedKstMinutes.length>0);return hasSchedule&&(now>=t+GRACE||[10,5,1].some(m=>now>=t-m*60000&&now-(t-m*60000)<=90000));});if(due)await this.read();}
+ async tick(){const bosses=await this.store.schedule(),now=Date.now();const due=(bosses||[]).some(b=>{if(b.deleted||b.id==='boss-21'||!b.time)return false;const t=Date.parse(b.time);if(!Number.isFinite(t))return false;const hasSchedule=Boolean(b.intervalMinutes)||(Array.isArray(b.fixedKstMinutes)&&b.fixedKstMinutes.length>0);return hasSchedule&&((b.autoMiss!==false&&now>=t+GRACE)||(!b.hidden&&[10,5,1].some(m=>now>=t-m*60000&&now-(t-m*60000)<=90000)));});if(due)await this.read();}
  async read(){return this.store.transaction(s=>{advance(s);queueAlarms(s);return s;},{reason:'auto-advance'});}
  async action(data){return this.store.transaction(s=>{advance(s);return act(s,data);},{reason:data.action});}
  async messageAction({messageId,...data}){
@@ -16,6 +16,21 @@ export class Service {
    return {boss,duplicate:false};
   },{reason:'discord-text'});
  }
+ async addBoss(data,actor){return this.store.transaction(s=>addBoss(s,data,actor),{backup:true,reason:'add'});}
+ async deleteBoss(id,expectedVersion,actor){return this.store.transaction(s=>deleteBoss(s,id,expectedVersion,actor),{backup:true,reason:'delete'});}
+ async setMaintenance(enabled,actor){return this.store.transaction(s=>setMaintenance(s,enabled,actor),{backup:true,reason:'maintenance'});}
+ async configureBulk(changes,actor){
+  if(!Array.isArray(changes)||changes.length<1||changes.length>256||changes.some(change=>!change||typeof change!=='object'||Array.isArray(change)||typeof change.id!=='string'))throw new DomainError('보스 변경 목록이 필요합니다');
+  return this.store.transaction(s=>{
+   const ids=new Set();
+   return changes.map(({id,...settings})=>{
+    const boss=configure(s,id,settings,actor);
+    if(ids.has(boss.id))throw new DomainError('보스 변경 목록에 중복이 있습니다');
+    ids.add(boss.id);
+    return boss;
+   });
+  },{backup:true,reason:'configure-bulk'});
+ }
  async configure(id,data,actor){return this.store.transaction(s=>configure(s,id,data,actor),{backup:true,reason:'configure'});}
  async reset(actor){return this.store.transaction(s=>reset(s,actor),{backup:true,reason:'reset'});}
  async restore(raw,actor){return this.store.transaction(s=>restore(s,raw,actor),{backup:true,reason:'restore'});}
@@ -26,8 +41,9 @@ export class Service {
 }
 
 export function queueAlarms(s,now=Date.now()){
+ if(s.maintenance)return;
  s.alarmKeys??=[];
- for(const b of s.bosses){if(b.id==='boss-21'||!b.time)continue;const hasSchedule=Boolean(b.intervalMinutes)||(Array.isArray(b.fixedKstMinutes)&&b.fixedKstMinutes.length>0);if(!hasSchedule)continue;const due=Date.parse(b.time);if(!Number.isFinite(due))continue;
+ for(const b of s.bosses){if(b.deleted||b.hidden||b.id==='boss-21'||!b.time)continue;const hasSchedule=Boolean(b.intervalMinutes)||(Array.isArray(b.fixedKstMinutes)&&b.fixedKstMinutes.length>0);if(!hasSchedule)continue;const due=Date.parse(b.time);if(!Number.isFinite(due))continue;
   for(const minutes of [10,5,1]){const target=due-minutes*60000;
    // Skip old alerts after a cold start; catch-up must not flood Discord.
    if(now<target||now-target>90000)continue;
@@ -37,7 +53,7 @@ export function queueAlarms(s,now=Date.now()){
  }
  // Pending alerts for an earlier spawn must never announce an obsolete time.
  // Preserve sent entries for audit; only supersede unsent alarm messages.
- const currentTimes=new Map(s.bosses.map(b=>[b.id,(b.id!=='boss-21'&&(Boolean(b.intervalMinutes)||(Array.isArray(b.fixedKstMinutes)&&b.fixedKstMinutes.length>0))&&Number.isFinite(Date.parse(b.time)))?b.time:null]));
+ const currentTimes=new Map(s.bosses.map(b=>[b.id,(!b.deleted&&!b.hidden&&b.id!=='boss-21'&&(Boolean(b.intervalMinutes)||(Array.isArray(b.fixedKstMinutes)&&b.fixedKstMinutes.length>0))&&Number.isFinite(Date.parse(b.time)))?b.time:null]));
  for(const e of s.outbox){
   if(!e.sentAt&&String(e.id).startsWith('alarm-')&&currentTimes.get(e.bossId)!==e.time)
    e.sentAt='superseded';

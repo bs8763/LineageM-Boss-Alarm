@@ -66,6 +66,11 @@ jobs:
           cmp public/style.css app/src/main/assets/style.css
           cmp public/onestore-final.css app/src/main/assets/onestore-final.css
           cmp public/boss-icon.svg app/src/main/assets/boss-icon.svg
+      - name: Test Android alarm times
+        run: |
+          CLASSES="$RUNNER_TEMP/boss-alarm-times"
+          javac -d "$CLASSES" app/src/main/java/com/bs8763/bossalarm/BossAlarmTimes.java test/AndroidAlarmTimesTest.java
+          java -cp "$CLASSES" com.bs8763.bossalarm.AndroidAlarmTimesTest
       - name: Build and lint
         run: gradle --no-daemon :app:lintDebug :app:assembleDebug
         env:
@@ -153,10 +158,20 @@ jobs:
           for asset in index.html style.css onestore-final.css app.js boss-icon.svg manifest.webmanifest; do
             cmp "public/$asset" <(unzip -p "$APK" "assets/$asset") || { echo "::error::Stale bundled APK asset: $asset"; exit 1; }
           done
-      - name: Verify APK signature and checksum
+      - name: Verify APK update compatibility and checksum
+        env:
+          # Release signer from integration branch run 46734541270.
+          PREVIOUS_SIGNER_SHA256: 8e7746f51c0b658d84aefd9062b486de81b4b50dc686b26c0e06dcb094fde3e5
         run: |
+          set -euo pipefail
           APK=app/build/outputs/apk/release/app-release.apk
-          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs "$APK"
+          TOOLS="$ANDROID_HOME/build-tools/34.0.0"
+          "$TOOLS/apksigner" verify --verbose --print-certs "$APK" | tee "$RUNNER_TEMP/apk-signature.txt"
+          grep -Fx "Signer #1 certificate SHA-256 digest: $PREVIOUS_SIGNER_SHA256" "$RUNNER_TEMP/apk-signature.txt"
+          "$TOOLS/aapt" dump badging "$APK" > "$RUNNER_TEMP/apk-badging.txt"
+          grep -E "^package: name='com\.bs8763\.bossalarm' versionCode='[0-9]+'" "$RUNNER_TEMP/apk-badging.txt"
+          VERSION_CODE=$(sed -n "s/^package: .* versionCode='\([0-9]*\)'.*/\1/p" "$RUNNER_TEMP/apk-badging.txt")
+          test "$VERSION_CODE" -gt 7
           (cd app/build/outputs/apk/release && sha256sum app-release.apk > SHA256SUMS.txt)
       - name: Record release APK provenance
         shell: bash
