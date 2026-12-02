@@ -344,7 +344,7 @@ fontLabel.append(fontSelect);
 applyFont();
 const versionInfo = $('versionInfo');
 const updateLink = node('a', 'APK 빌드 및 업데이트 확인');
-updateLink.href = 'https://github.com/bs8763/LineageM-Boss-Alarm/actions/workflows/build.yml?query=branch%3Aintegration%2Fserver-open-auto-miss-aliases+event%3Apush+is%3Asuccess';
+updateLink.href = 'https://github.com/bs8763/LineageM-Boss-Alarm/actions/workflows/build.yml?query=branch%3Afix%2Fandroid-notification-launch+event%3Aworkflow_dispatch+is%3Asuccess';
 settingsSection.append(actorLabel, fontLabel, economyLabel, updateLink);
 function readPreference(key) {
  try { return localStorage.getItem(key); } catch { return null; }
