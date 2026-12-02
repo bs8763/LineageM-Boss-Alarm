@@ -145,6 +145,7 @@ public final class AlarmUpdateTest extends Instrumentation {
         evaluate(board, """
             (() => {
               key = 'fixture-session';
+              syncNativeAlarms = () => { window.serverOpenSynced = true; };
               window.fetch = async (path, options) => {
                 if (path === '/api/admin/server-open') {
                   window.appliedTime = JSON.parse(options.body).time;
@@ -157,7 +158,7 @@ public final class AlarmUpdateTest extends Instrumentation {
               serverOpenForm.requestSubmit();
             })()
             """);
-        String applied = "window.appliedTime === '1025' && serverOpenResult.textContent.includes('기록 #27')";
+        String applied = "window.appliedTime === '1025' && window.serverOpenSynced === true && serverOpenResult.textContent.includes('기록 #27')";
         for (int i = 0; i < 12 && !"true".equals(evaluate(board, applied)); i++) Thread.sleep(200);
         require("true".equals(evaluate(board, applied)), "app submits HHMM and displays result");
     }
