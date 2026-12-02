@@ -13,8 +13,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 46812685018
-          name: LineageM-Boss-Alarm-signed-release-98d3d171f5f0cd64bbc3c485360f4964d81f1bd0
+          run-id: 46813353863
+          name: LineageM-Boss-Alarm-signed-release-a8b42859f754f459d81cb69fec393569cb12af55
           path: ${{ runner.temp }}/signed-apk
       - env:
           GH_TOKEN: ${{ github.token }}
@@ -22,21 +22,21 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(gh run view 46812685018 --json conclusion --jq .conclusion)" = success
+          test "$(gh run view 46813353863 --json conclusion --jq .conclusion)" = success
           cd "$RUNNER_TEMP/signed-apk"
           sha256sum -c SHA256SUMS.txt
-          printf '%s  app-release.apk\n' 236337ca95c0ccfef1475bb6ed51685d621f7ff65c5bd8de9aa27659a1390572 | sha256sum -c
-          grep -Fx source_commit=98d3d171f5f0cd64bbc3c485360f4964d81f1bd0 BUILD-INFO.txt
+          printf '%s  app-release.apk\n' 35cbd85c6349a04e2dc9420a13e8dd172fc0eb2310680dcad71ce4f7a2cada88 | sha256sum -c
+          grep -Fx source_commit=a8b42859f754f459d81cb69fec393569cb12af55 BUILD-INFO.txt
           mv app-release.apk LineageM-Boss-Alarm-3.1.4-native.apk
           cat > release-notes.md <<'NOTES'
           설정에서 관리자 서버오픈으로 바로 이동하고, 한국시간 기준 당일 시·분을 입력해 적용할 수 있습니다.
 
           - 패키지 `com.bs8763.bossalarm`, `versionCode 12`, 기존 서명 유지
           - 3.1.3에서 데이터를 보존하는 업데이트, 서버오픈 화면 및 Android 15 백그라운드 알림 수신 테스트 통과
-          - 빌드 커밋 `98d3d171f5f0cd64bbc3c485360f4964d81f1bd0`
-          - APK SHA-256 `236337ca95c0ccfef1475bb6ed51685d621f7ff65c5bd8de9aa27659a1390572`
+          - 빌드 커밋 `a8b42859f754f459d81cb69fec393569cb12af55`
+          - APK SHA-256 `35cbd85c6349a04e2dc9420a13e8dd172fc0eb2310680dcad71ce4f7a2cada88`
 
-          [서명 및 업데이트 검증 로그](https://github.com/bs8763/LineageM-Boss-Alarm/actions/runs/46812685018/job/143226790457)
+          [서명 및 업데이트 검증 로그](https://github.com/bs8763/LineageM-Boss-Alarm/actions/runs/46813353863/job/143229101707)
           NOTES
           gh release create v3.1.4-native LineageM-Boss-Alarm-3.1.4-native.apk \
-            --target 98d3d171f5f0cd64bbc3c485360f4964d81f1bd0 --title '3.1.4-native' --notes-file release-notes.md
+            --target a8b42859f754f459d81cb69fec393569cb12af55 --title '3.1.4-native' --notes-file release-notes.md
