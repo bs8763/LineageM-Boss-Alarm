@@ -1,5 +1,6 @@
 import express from 'express';
-import {createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
+import {createHmac,randomBytes,scrypt,timingSafeEqual} from 'node:crypto';
+import {promisify} from 'node:util';
 import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {Store} from './src/store.js';
@@ -15,17 +16,33 @@ function createSession(role,password){
  const data='s1.'+role+'.'+randomBytes(24).toString('base64url');
  return data+'.'+signSession(data,password);
 }
-function authenticate(raw,env,passwordOnly){
- const admin=env.ADMIN_TOKEN&&env.ADMIN_TOKEN!==env.CLAN_TOKEN?env.ADMIN_TOKEN:null;
- if(!passwordOnly){
-  const signed=typeof raw==='string'&&raw.match(/^(s1\.(admin|clan)\.[A-Za-z0-9_-]{32})\.([A-Za-z0-9_-]{43})$/);
-  if(signed){
-   const password=signed[2]==='admin'?admin:env.CLAN_TOKEN;
-   if(password&&match(signed[3],signSession(signed[1],password)))return signed[2];
-  }
+const derivePassword=promisify(scrypt);
+const roles=['admin','clan'];
+const sessionPattern=/^(s1\.(admin|clan)\.[A-Za-z0-9_-]{32})\.([A-Za-z0-9_-]{43})$/;
+function bootstrapPassword(role,env){
+ return role==='clan'?env.CLAN_TOKEN:env.ADMIN_TOKEN!==env.CLAN_TOKEN?env.ADMIN_TOKEN:null;
+}
+function signingKey(role,credentials,env){
+ return credentials[role]?.signingKey??bootstrapPassword(role,env);
+}
+async function matchesPassword(raw,role,credentials,env){
+ if(typeof raw!=='string'||Buffer.byteLength(raw)>512)return false;
+ const saved=credentials[role];
+ if(!saved)return match(raw,bootstrapPassword(role,env));
+ const digest=await derivePassword(raw,saved.salt,32);
+ return match(digest.toString('base64url'),saved.digest);
+}
+async function authenticate(raw,credentials,env,passwordOnly){
+ if(!raw)return null;
+ const signed=raw.match(sessionPattern);
+ if(signed){
+  if(passwordOnly)return null;
+  const key=signingKey(signed[2],credentials,env);
+  return key&&match(signed[3],signSession(signed[1],key))?signed[2]:null;
  }
- if(admin&&match(raw,admin))return 'admin';
- if(match(raw,env.CLAN_TOKEN))return 'clan';
+ for(const role of roles){
+  if(await matchesPassword(raw,role,credentials,env))return role;
+ }
  return null;
 }
 function expectedVersion(req){
@@ -62,10 +79,12 @@ export function createApp(service,env=process.env){
  app.use('/api',limiter,express.json({limit:'2mb'}),(req,res,next)=>{res.set('Cache-Control','no-store');next();});
  app.get('/healthz',(_,res)=>res.json({ok:true}));
  app.get('/readyz',async(_,res)=>{res.set('Cache-Control','no-store');try{await service.store.ping();if(!service.store.pool&&(env.NODE_ENV==='production'||env.RENDER==='true'))return res.status(503).json({ok:false,persistent:false});res.json({ok:true,persistent:Boolean(service.store.pool)});}catch{res.status(503).json({ok:false});}});
- const auth=(admin=false,passwordOnly=false)=>(req,res,next)=>{
+ const wrap=fn=>(req,res,next)=>Promise.resolve().then(()=>fn(req,res,next)).catch(next);
+ const auth=(admin=false,passwordOnly=false)=>wrap(async(req,res,next)=>{
   const header=req.headers.authorization;
   const raw=typeof header==='string'&&/^Bearer /i.test(header)?header.slice(7):undefined;
-  const role=authenticate(raw,env,passwordOnly);
+  req.credentials=await service.store.readCredentials?.()??{};
+  const role=await authenticate(raw,req.credentials,env,passwordOnly);
   if(!role||(admin&&role!=='admin'))return res.status(role&&!match(raw,env.CLAN_TOKEN)?403:401).json({error:admin?'관리자 키가 필요합니다':'혈맹 접속 키가 필요합니다'});
   let name='';
   try{name=decodeURIComponent(req.get('X-Boss-Actor')||'').trim();}catch{return res.status(400).json({error:'입력자 이름 형식 오류'});}
@@ -73,15 +92,35 @@ export function createApp(service,env=process.env){
   req.role=role;
   req.actor='web:'+role+(name?':'+name:'');
   next();
- };
- const wrap=fn=>(req,res,next)=>Promise.resolve().then(()=>fn(req,res)).catch(next);
+ });
  app.use('/api',(req,res,next)=>{if(['POST','PATCH'].includes(req.method)&&(!req.body||typeof req.body!=='object'||Array.isArray(req.body)))return res.status(400).json({error:'JSON 객체 요청이 필요합니다'});next();});
- const metadata=(req,state)=>({admin:req.role==='admin',persistent:Boolean(service.store.pool),maintenance:Boolean(state.maintenance),serverTime:new Date().toISOString(),version,revision:state.revision});
+ const metadata=(req,state)=>({admin:req.role==='admin',passwordRotation:true,persistent:Boolean(service.store.pool),maintenance:Boolean(state.maintenance),serverTime:new Date().toISOString(),version,revision:state.revision});
  app.get('/api/session',auth(),wrap(async(req,res)=>res.json(metadata(req,await service.read()))));
  app.post('/api/session',auth(false,true),wrap(async(req,res)=>{
   const state=await service.read();
-  const password=req.role==='admin'?env.ADMIN_TOKEN:env.CLAN_TOKEN;
-  res.json({...metadata(req,state),token:createSession(req.role,password)});
+  res.json({...metadata(req,state),token:createSession(req.role,signingKey(req.role,req.credentials,env))});
+ }));
+ app.patch('/api/admin/password',auth(true),wrap(async(req,res)=>{
+  const {role,currentPassword,newPassword}=req.body;
+  if(!roles.includes(role)||typeof newPassword!=='string'||!/^[!-~]{24,128}$/.test(newPassword)||sessionPattern.test(newPassword)){
+   throw new DomainError('새 비밀번호는 영문·숫자·기호로 공백 없이 24~128자 입력하세요');
+  }
+  const previous=req.credentials;
+  if(!await matchesPassword(currentPassword,'admin',previous,env)){
+   throw new DomainError('현재 관리자 비밀번호가 올바르지 않습니다',403);
+  }
+  for(const existingRole of roles){
+   if(match(newPassword,bootstrapPassword(existingRole,env))||await matchesPassword(newPassword,existingRole,previous,env)){
+    throw new DomainError('새 비밀번호는 기존 관리자·혈맹 비밀번호와 달라야 합니다');
+   }
+  }
+  const salt=randomBytes(16).toString('base64url');
+  const digest=(await derivePassword(newPassword,salt,32)).toString('base64url');
+  const next={...previous,[role]:{salt,digest,signingKey:randomBytes(32).toString('base64url')}};
+  if(!await service.store.replaceCredentials(previous,next)){
+   throw new DomainError('다른 비밀번호 변경이 먼저 적용되었습니다. 다시 로그인하여 확인하세요',409);
+  }
+  res.json({reauthenticate:role==='admin'});
  }));
  app.get('/api/bosses',auth(),wrap(async(req,res)=>{
   const state=await service.read();

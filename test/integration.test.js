@@ -148,3 +148,95 @@ test('admin changes are audited, versioned, persistent and visible to Discord se
   await fs.rm(dir,{recursive:true,force:true});
  }
 });
+
+async function verifyPasswordRotation(store, reopen){
+ const service=new Service(store);
+ const server=createApp(service,env).listen(0,'127.0.0.1');
+ await new Promise(resolve=>server.once('listening',resolve));
+ const origin='http://127.0.0.1:'+server.address().port;
+ const request=(path,token,method='GET',body)=>fetch(origin+path,{
+  method,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+  body:body===undefined?undefined:JSON.stringify(body)
+ });
+ const login=async password=>{
+  const response=await request('/api/session',password,'POST',{});
+  assert.equal(response.status,200);
+  return (await response.json()).token;
+ };
+ const rotate=(token,role,newPassword,currentPassword=env.ADMIN_TOKEN)=>
+  request('/api/admin/password',token,'PATCH',{role,newPassword,currentPassword});
+ const newClan='new-clan-password-for-test';
+ const newAdmin='new-admin-password-for-test';
+ try{
+  const before=await service.read();
+  const clan=await login(env.CLAN_TOKEN);
+  const admin=await login(env.ADMIN_TOKEN);
+  assert.equal((await rotate(clan,'clan',newClan)).status,403);
+  assert.equal((await rotate(admin,'clan',newClan,'wrong')).status,403);
+  assert.equal((await rotate(admin,'clan',env.ADMIN_TOKEN)).status,400);
+  assert.equal((await rotate(admin,'clan','too-short')).status,400);
+  const changed=await rotate(admin,'clan',newClan);
+  assert.equal(changed.status,200);
+  assert.deepEqual(await changed.json(),{reauthenticate:false});
+  assert.equal((await request('/api/bosses',clan)).status,401);
+  assert.equal((await request('/api/session',env.CLAN_TOKEN,'POST',{})).status,401);
+  assert.equal((await request('/api/session',admin)).status,200);
+  const currentClan=await login(newClan);
+
+  const results=await Promise.all([rotate(admin,'admin',newAdmin),rotate(admin,'admin',newAdmin)]);
+  assert.equal(results.filter(response=>response.status===200).length,1);
+  assert.ok(results.some(response=>[401,409].includes(response.status)));
+  assert.deepEqual(await results.find(response=>response.status===200).json(),{reauthenticate:true});
+  assert.equal((await request('/api/session',admin)).status,401);
+  assert.equal((await request('/api/session',env.ADMIN_TOKEN)).status,401);
+  assert.equal((await request('/api/session',currentClan)).status,200);
+  const currentAdmin=await login(newAdmin);
+  assert.deepEqual(await service.read(),before);
+  const backup=await (await request('/api/admin/backup',currentAdmin)).json();
+  const credentials=await store.readCredentials();
+  for(const role of ['clan','admin']){
+   assert.ok(credentials[role].digest);
+   for(const secret of Object.values(credentials[role])) assert.ok(!JSON.stringify(backup).includes(secret));
+  }
+  assert.ok(!JSON.stringify(credentials).includes(newClan));
+  assert.ok(!JSON.stringify(credentials).includes(newAdmin));
+  const restored=await request('/api/admin/restore',currentAdmin,'POST',{confirm:'RESTORE',snapshot:backup});
+  assert.equal(restored.status,200);
+  assert.equal((await request('/api/session',clan)).status,401);
+  assert.deepEqual(await store.readCredentials(),credentials);
+  const second=await reopen();
+  try{
+   await second.init();
+   assert.deepEqual(await second.readCredentials(),credentials);
+  }finally{await second.close();}
+ }finally{await new Promise(resolve=>server.close(resolve));}
+}
+
+test('administrator rotation revokes sessions and persists separately from board backups',async()=>{
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'boss-credentials-'));
+ const options={url:'',file:path.join(dir,'state.json')};
+ const store=new Store(options);
+ try{
+  await store.init();
+  await verifyPasswordRotation(store,()=>new Store(options));
+ }finally{await store.close();await fs.rm(dir,{recursive:true,force:true});}
+});
+
+test('PostgreSQL credential rotation is visible on a fresh connection',{skip:!process.env.TEST_DATABASE_URL},async()=>{
+ const root=new Store({url:process.env.TEST_DATABASE_URL});
+ const schema='credentials_'+process.pid;
+ let store;
+ try{
+  await root.pool.query('CREATE SCHEMA '+schema);
+  const url=new URL(process.env.TEST_DATABASE_URL);
+  url.searchParams.set('options','-c search_path='+schema);
+  const options={url:url.href};
+  store=new Store(options);
+  await store.init();
+  await verifyPasswordRotation(store,()=>new Store(options));
+ }finally{
+  await store?.close();
+  try{await root.pool.query('DROP SCHEMA IF EXISTS '+schema+' CASCADE');}
+  finally{await root.close();}
+ }
+});

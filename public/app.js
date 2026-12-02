@@ -98,6 +98,7 @@ function applySession(session) {
  maintenance = session.maintenance === true;
  sampleClock(session.serverTime);
  $('admin').hidden = !isAdmin;
+ $('passwordSettings').hidden = !isAdmin || session.passwordRotation !== true;
  showMaintenance();
  versionInfo.textContent = [nativeVersion && 'Android '+nativeVersion, session.version && '서버 '+session.version].filter(Boolean).join(' · ');
  updateAccessPanel();
@@ -125,7 +126,7 @@ async function connect(credential, remembered=false) {
  key = credential;
  try {
   let session;
-  if (remembered || !nativePort) session = await json('/api/session');
+  if (remembered) session = await json('/api/session');
   else {
    try { session = await post('/api/session', {}); }
    catch (error) {
@@ -136,7 +137,7 @@ async function connect(credential, remembered=false) {
   if (key !== credential) return;
   if (session.token) {
    key = session.token;
-   nativePort.postMessage(JSON.stringify({action:'save', session:key}));
+   nativePort?.postMessage(JSON.stringify({action:'save', session:key}));
   }
   applySession(session);
   $('token').value = '';
@@ -172,6 +173,8 @@ function endSession(message) {
  $('login').hidden = false;
  $('board').hidden = true;
  $('admin').hidden = true;
+ $('passwordForm').reset();
+ $('passwordSettings').open = false;
  $('token').value = '';
  for (const id of ['list','fixedList','history','backupList']) $(id).replaceChildren();
  document.querySelectorAll('.filter-button').forEach(b => b.classList.toggle('selected', b.id === 'filterAll'));
@@ -197,6 +200,31 @@ window.addEventListener('message', event => {
 $('refresh').onclick=()=>load(true);$('search').oninput=render;
 // Allow keyboard-only clan login without retaining the password after logout.
 $('token').addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();$('connect').click();}});
+$('passwordForm').onsubmit = event => {
+ event.preventDefault();
+ if (!isAdmin || mutation) return;
+ const form = event.currentTarget;
+ const {role,currentPassword,newPassword,repeatPassword} = Object.fromEntries(new FormData(form));
+ if (newPassword !== repeatPassword) {
+  say('새 비밀번호 확인이 일치하지 않습니다.');
+  return;
+ }
+ const requestKey = key;
+ void perform(async () => {
+  try {
+   const result = await json('/api/admin/password', {
+    method:'PATCH',
+    body:JSON.stringify({role,currentPassword,newPassword})
+   });
+   if (key !== requestKey) return false;
+   if (result.reauthenticate) endSession('관리자 비밀번호를 변경했습니다. 새 비밀번호로 로그인하세요.');
+   else say('혈맹 비밀번호를 변경했습니다. 기존 혈맹 세션이 만료되었습니다.');
+   return false;
+  } finally {
+   form.reset();
+  }
+ });
+};
 $('backup').onclick=()=>perform(async()=>{const response=await api('/api/admin/backup');const blob=await response.blob();if(nativePort){nativePort.postMessage(JSON.stringify({action:'exportBackup',backup:await blob.text()}));return false;}if(window.BossBackup){window.BossBackup.save(await blob.text());return false;}const url=URL.createObjectURL(blob),a=node('a');a.href=url;a.download=`boss-backup-${new Date().toISOString().slice(0,10)}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(url),10000);return false;});
 $('restore').onclick=()=>perform(async()=>{const f=$('restoreFile').files[0];if(!f)throw Error('백업 파일을 선택하세요');if(f.size>1500000)throw Error('백업은 1.5MB 이하');const snapshot=JSON.parse(await f.text());if(!confirm('전체 데이터를 이 백업으로 복원할까요?'))return false;await post('/api/admin/restore',{snapshot,confirm:'RESTORE'});});
 $('backups').onclick=()=>perform(async()=>{const items=await json('/api/admin/backups');$('backupList').replaceChildren();for(const x of items){const row=node('div',`${x.created_at?date(x.created_at):x.id} · ${x.reason||'자동 백업'}`,'record');row.append(button('복원',async()=>{if(!confirm('선택한 자동 백업으로 복원할까요?'))return false;await post('/api/admin/restore',{backupId:x.id,confirm:'RESTORE'});},'secondary'));$('backupList').append(row);}return false;});

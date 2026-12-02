@@ -5,12 +5,14 @@ import {initialState,migrateLegacy,validateSnapshot,upgradeCatalog} from './doma
 export class Store {
  constructor({url=process.env.DATABASE_URL,file=process.env.DATA_FILE||'data/state.json',requireDatabase=process.env.NODE_ENV==='production'||process.env.RENDER==='true'}={}){
   if(requireDatabase&&!url)throw Error('운영 환경에서는 DATABASE_URL 영구 저장소가 필수입니다. 로컬 파일로 실행하지 않습니다.');
-  this.file=file;this.tail=Promise.resolve();this.pool=url?new pg.Pool({connectionString:url,max:3,connectionTimeoutMillis:10000,idleTimeoutMillis:30000}):null;
+  this.file=file;this.credentialsFile=`${file}.credentials`;this.tail=Promise.resolve();this.pool=url?new pg.Pool({connectionString:url,max:3,connectionTimeoutMillis:10000,idleTimeoutMillis:30000}):null;
   this.pool?.on('error',()=>console.error('Database idle connection failed; retry on next operation'));
  }
  async init(){
   if(this.pool){await this.pool.query(`CREATE TABLE IF NOT EXISTS boss_state (id integer PRIMARY KEY CHECK (id=1), data jsonb NOT NULL);
    CREATE TABLE IF NOT EXISTS boss_backups (id bigserial PRIMARY KEY, created_at timestamptz NOT NULL DEFAULT now(), reason text NOT NULL, data jsonb NOT NULL)`);
+   await this.pool.query(`CREATE TABLE IF NOT EXISTS boss_credentials (id integer PRIMARY KEY CHECK (id=1), data jsonb NOT NULL);
+    INSERT INTO boss_credentials(id,data) VALUES(1,'{}') ON CONFLICT DO NOTHING`);
    await this.pool.query('INSERT INTO boss_state(id,data) VALUES(1,$1) ON CONFLICT DO NOTHING',[JSON.stringify(initialState())]);
   }else{
    await fs.mkdir(path.dirname(this.file),{recursive:true});
@@ -21,7 +23,30 @@ export class Store {
   }
   await this.transaction(s=>{upgradeCatalog(s);validateSnapshot(s);return true;},{backup:true,reason:'catalog-correction'});
  }
- async writeLocal(state){const temp=`${this.file}.tmp`;const handle=await fs.open(temp,'w',0o600);try{await handle.writeFile(JSON.stringify(state));await handle.sync();}finally{await handle.close();}await fs.rename(temp,this.file);}
+ async writeLocal(state,file=this.file){const temp=`${file}.tmp`;const handle=await fs.open(temp,'w',0o600);try{await handle.writeFile(JSON.stringify(state));await handle.sync();}finally{await handle.close();}await fs.rename(temp,file);}
+ async readCredentials(){
+  if(this.pool){
+   const {rows}=await this.pool.query('SELECT data FROM boss_credentials WHERE id=1');
+   if(rows.length!==1)throw Error('Persistent credentials row is missing');
+   return rows[0].data;
+  }
+  try{return JSON.parse(await fs.readFile(this.credentialsFile,'utf8'));}
+  catch(error){if(error.code!=='ENOENT')throw error;return {};}
+ }
+ async replaceCredentials(previous,next){
+  if(this.pool){
+   const {rowCount}=await this.pool.query('UPDATE boss_credentials SET data=$1 WHERE id=1 AND data=$2::jsonb',
+    [JSON.stringify(next),JSON.stringify(previous)]);
+   return rowCount===1;
+  }
+  const update=this.tail.then(async()=>{
+   if(JSON.stringify(await this.readCredentials())!==JSON.stringify(previous))return false;
+   await this.writeLocal(next,this.credentialsFile);
+   return true;
+  });
+  this.tail=update.catch(()=>{});
+  return update;
+ }
  transaction(fn,{backup=false,reason='change'}={}){
   const run=async()=>{
    if(this.pool){const c=await this.pool.connect();try{
