@@ -16,6 +16,7 @@ adb shell svc wifi disable
 adb shell svc data disable
 adb shell pm grant "$package" "$permission"
 check seed
+check server-open-old
 adb shell am force-stop "$package"
 adb logcat -c
 adb install -r app/build/outputs/apk/release/app-release.apk
@@ -36,6 +37,7 @@ check denied
 adb shell pm grant "$package" "$permission"
 check allowed
 check controls
+check server-open
 check off
 adb shell am force-stop "$package"
 adb shell appops set "$package" SCHEDULE_EXACT_ALARM allow

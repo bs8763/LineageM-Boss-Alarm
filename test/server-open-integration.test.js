@@ -173,17 +173,28 @@ test('local persistence and shared HTTP app state reflect server-open and safe u
  try{
   await store.init();
   const service=new Service(store);
-  const opened=new Date(Date.now()-300000).toISOString();
+  const hhmm=new Date(Date.now()+9*3600000).toISOString().slice(11,16).replace(':','');
+  const opened=parseServerOpenKst(hhmm);
   const before=await service.read();
   const preview=await service.previewServerOpen(opened);
   assert.deepEqual(await service.read(),before);
-  const applied=await service.serverOpen(opened,'ci');
-  assert.equal(applied.updated.length,preview.updated.length);
-  const after=await service.read();
-  assert.equal(after.bosses.find(b=>b.id===applied.updated[0].id).time,applied.updated[0].time);
   server=createApp(service,env).listen(0,'127.0.0.1');
   await new Promise(resolve=>server.once('listening',resolve));
   const origin='http://127.0.0.1:'+server.address().port;
+  const apply=token=>fetch(origin+'/api/admin/server-open',{
+   method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+   body:JSON.stringify({time:hhmm})
+  });
+  assert.equal((await apply(env.CLAN_TOKEN)).status,401);
+  assert.deepEqual(await service.read(),before);
+  const appliedResponse=await apply(env.ADMIN_TOKEN);
+  assert.equal(appliedResponse.status,200);
+  const applied=await appliedResponse.json();
+  assert.equal(applied.openTime,opened);
+  assert.equal(applied.updated.length,preview.updated.length);
+  const after=await service.read();
+  assert.equal(after.bosses.find(b=>b.id===applied.updated[0].id).time,applied.updated[0].time);
+  assert.deepEqual(after.bosses.filter(b=>b.fixedKstMinutes?.length),before.bosses.filter(b=>b.fixedKstMinutes?.length));
   const res=await fetch(origin+'/api/bosses',{headers:{Authorization:'Bearer '+env.CLAN_TOKEN}});
   assert.equal(res.status,200);
   const appBosses=await res.json();

@@ -47,6 +47,10 @@ public final class AlarmUpdateTest extends Instrumentation {
                     .put("bossId", "boss-02").put("name", "테스트")
                     .put("at", System.currentTimeMillis() + 3600000).put("mask", 3);
                 require(pending.edit().putString(ALARM, entry.toString()).commit(), "save pending alarm");
+            } else if ("server-open-old".equals(mode) || "server-open".equals(mode)) {
+                Activity board = launch(context);
+                verifyServerOpenScreen(board, "server-open-old".equals(mode));
+                runOnMainSync(board::finish);
             } else if ("off".equals(mode)) {
                 require(BossAlarmReceiver.setEnabled(context, false), "persist master OFF");
                 require(settings.edit().putBoolean("boss_enabled:" + BOSS_ID, true).commit(), "persist individual ON");
@@ -101,6 +105,61 @@ public final class AlarmUpdateTest extends Instrumentation {
         Activity board = startActivitySync(new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         waitForIdleSync();
         return board;
+    }
+
+    private void verifyServerOpenScreen(Activity activity, boolean old) throws Exception {
+        android.view.ViewGroup container = activity.findViewById(android.R.id.content);
+        WebView board = (WebView) ((android.view.ViewGroup) container.getChildAt(0)).getChildAt(0);
+        for (int i = 0; i < 15 && !"true".equals(evaluate(board, "typeof applySession === 'function' && Boolean(nativePort)")); i++) {
+            Thread.sleep(400);
+        }
+        if (old) {
+            require("true".equals(evaluate(board, """
+                (() => {
+                  applySession({admin:true,persistent:true});
+                  document.getElementById('board').hidden = false;
+                  document.getElementById('login').hidden = true;
+                  return !document.getElementById('admin').hidden
+                    && document.getElementById('serverOpenTime').getClientRects().length > 0
+                    && document.getElementById('admin').contains(document.getElementById('serverOpenTime'))
+                    && !document.getElementById('settingsSection').textContent.includes('서버오픈');
+                })()
+                """)), "3.1.3 server-open is buried in the administrator panel");
+            return;
+        }
+        require("true".equals(evaluate(board, """
+            (() => {
+              applySession({admin:false,persistent:true});
+              if (!serverOpenShortcut.hidden || !document.getElementById('admin').hidden) return false;
+              applySession({admin:true,persistent:true,serverTime:'2026-12-02T16:00:00Z'});
+              document.getElementById('board').hidden = false;
+              document.getElementById('login').hidden = true;
+              serverOpenPanel.scrollIntoView = () => { window.serverOpenShortcutClicked = true; };
+              serverOpenShortcut.click();
+              return !serverOpenShortcut.hidden && !document.getElementById('admin').hidden
+                && serverOpenPanel === document.getElementById('admin').firstElementChild
+                && serverOpenDate.textContent.includes('12월 3일') && window.serverOpenShortcutClicked
+                && serverOpenTime.type === 'time' && serverOpenTime.getClientRects().length > 0;
+            })()
+            """)), "administrator shortcut and automatic KST date");
+        evaluate(board, """
+            (() => {
+              key = 'fixture-session';
+              window.fetch = async (path, options) => {
+                if (path === '/api/admin/server-open') {
+                  window.appliedTime = JSON.parse(options.body).time;
+                  return new Response(JSON.stringify({openTime:'2026-12-03T01:25:00Z',
+                    updated:[{id:'boss-01'}],eventId:27}));
+                }
+                return new Response('[]',{headers:{'X-Boss-Server-Time':'2026-12-03T01:30:00Z'}});
+              };
+              serverOpenTime.value = '10:25';
+              serverOpenForm.requestSubmit();
+            })()
+            """);
+        String applied = "window.appliedTime === '1025' && serverOpenResult.textContent.includes('기록 #27')";
+        for (int i = 0; i < 12 && !"true".equals(evaluate(board, applied)); i++) Thread.sleep(200);
+        require("true".equals(evaluate(board, applied)), "app submits HHMM and displays result");
     }
 
     private void verifyControls(Context context, Activity activity) throws Exception {

@@ -90,7 +90,7 @@ function render(){const filter=$('search').value.trim();const normalizedFilter=S
  ((b.name==='네크로맨서'||(Array.isArray(b.fixedKstMinutes)&&b.fixedKstMinutes.length))?$('fixedList'):$('list')).append(card);
  }if(!$('list').childElementCount)$('list').append(node('p','표시할 일반 보스가 없습니다.','hint'));if(!$('fixedList').childElementCount)$('fixedList').append(node('p','표시할 고정 보스가 없습니다.','hint'));$('regularSection').hidden=false;$('fixedSection').hidden=false;tick();}
 function tick(){for(const e of document.querySelectorAll('[data-time]')){if(!e.dataset.time){e.textContent='미등록';continue;}const target=Date.parse(e.dataset.time);if(!Number.isFinite(target)){e.textContent='시간 확인 필요';continue;}const remainingMs=target-serverNow();e.style.color=remainingMs>0&&remainingMs<=60000?'#ff7777':remainingMs>0&&remainingMs<=300000?'#ffad66':remainingMs>0&&remainingMs<=600000?'#e6c58b':'';if(remainingMs<=0){if(e.dataset.autoMiss!=='true'){e.textContent='출현 확인 중 · 자동 멍 대상 아님';continue;}const elapsedMs=-remainingMs;const untilMiss=Math.max(0,Math.ceil((300000-elapsedMs)/1000));e.textContent=elapsedMs>=300000?`출현 후 ${Math.floor(elapsedMs/60000)}분 경과 · 5분 자동 멍 처리 확인 중`:`출현 확인 중 · 자동 멍까지 ${Math.floor(untilMiss/60)}분 ${String(untilMiss%60).padStart(2,'0')}초`;}else{const sec=Math.ceil(remainingMs/1000);e.textContent=`${Math.floor(sec/3600)}시간 ${Math.floor(sec%3600/60)}분 ${sec%60}초 후`;}}}
-async function load(force=false){if(!key)return;if(inflight){pendingLoad=true;pendingForce ||= force;return new Promise(resolve=>loadWaiters.push(resolve));}const sessionKey=key;inflight=true;try{const response=await api('/api/bosses');const nextBosses=await response.json();if(key!==sessionKey)return;applyBoardHeaders(response);syncNativeAlarms(nextBosses);let history=[];let historyError=null;try{history=await json('/api/history');}catch(error){historyError=error;}if(key!==sessionKey)return;if(!force&&!mutation&&editingBossDetails()){say('입력 중인 컷 시각·예약·관리자 설정을 보호하기 위해 화면 갱신을 보류했습니다.');return;}bosses=nextBosses;renderBulkSettings();if(!historyError){recentBossActions=new Map();for(const h of history){if(h.undoneAt||!['cut','miss','auto-miss'].includes(h.action)||!h.name)continue;const k=(h.bossId||h.name)+':'+(h.action==='auto-miss'?'miss':h.action);if(!recentBossActions.has(k)||Date.parse(h.at)>Date.parse(recentBossActions.get(k).at))recentBossActions.set(k,h);}}render();renderAlertBosses();updateAccessPanel();const opening=history.find(h=>h.action==='server-open'&&!h.undoneAt);openingStatus.textContent=opening?'최근 서버오픈 입력 기록: '+date(opening.at):'최근 서버오픈 입력 기록: 확인 가능한 이력 없음';$('history').replaceChildren();if(historyError)$('history').append(node('p','기록을 불러오지 못했습니다. 보스 현황은 계속 표시됩니다.','hint'));for(const h of history.slice(0,60)){const row=node('div',`#${h.id} ${h.name||(h.action==='server-open'?'서버오픈':h.action==='server-open-undo'?'서버오픈 복구':'전체')} · ${h.action==='auto-miss'?'자동 멍':h.action}${h.count?' '+h.count+'회':''} · ${date(h.at)}${h.actor?' · 입력: '+h.actor:''}`,'record');if(isAdmin&&h.previous&&!h.undoneAt)row.append(button('기록 복구',async()=>{if(!confirm('해당 변경 직전 상태로 복구할까요?'))return false;await post('/api/admin/undo',{eventId:h.id});},'secondary'));$('history').append(row);}$('summary').textContent=`전체 ${bosses.filter(b=>!b.hidden).length}종 · 예정 ${bosses.filter(b=>!b.hidden&&b.time).length}종 · 출현 확인 ${bosses.filter(b=>!b.hidden&&b.time&&Date.parse(b.time)<=serverNow()).length}종`;say(`${historyError?'보스 현황 동기화 완료 · 기록 조회 오류':'동기화 완료'} · ${date(serverNow())}`);return true;}catch(e){if(key===sessionKey)say(`연결 대기 / 오류: ${e.message} · 절전 해제 후 새로고침하세요`);return false;}finally{inflight=false;if(pendingLoad){const forceQueued=pendingForce;pendingLoad=false;pendingForce=false;const waiters=loadWaiters.splice(0);if(key)void load(forceQueued).then(result=>waiters.forEach(resolve=>resolve(result===true)),()=>waiters.forEach(resolve=>resolve(false)));else waiters.forEach(resolve=>resolve(false));}}}
+async function load(force=false){if(!key)return;if(inflight){pendingLoad=true;pendingForce ||= force;return new Promise(resolve=>loadWaiters.push(resolve));}const sessionKey=key;inflight=true;try{const response=await api('/api/bosses');const nextBosses=await response.json();if(key!==sessionKey)return;applyBoardHeaders(response);syncNativeAlarms(nextBosses);let history=[];let historyError=null;try{history=await json('/api/history');}catch(error){historyError=error;}if(key!==sessionKey)return;if(!force&&!mutation&&editingBossDetails()){say('입력 중인 컷 시각·예약·관리자 설정을 보호하기 위해 화면 갱신을 보류했습니다.');return;}bosses=nextBosses;renderBulkSettings();if(!historyError){recentBossActions=new Map();for(const h of history){if(h.undoneAt||!['cut','miss','auto-miss'].includes(h.action)||!h.name)continue;const k=(h.bossId||h.name)+':'+(h.action==='auto-miss'?'miss':h.action);if(!recentBossActions.has(k)||Date.parse(h.at)>Date.parse(recentBossActions.get(k).at))recentBossActions.set(k,h);}}render();renderAlertBosses();updateAccessPanel();const opening=history.find(h=>h.action==='server-open'&&!h.undoneAt);openingStatus.textContent=opening?'최근 서버오픈 입력 기록: '+date(opening.openTime || opening.at):'최근 서버오픈 입력 기록: 확인 가능한 이력 없음';$('history').replaceChildren();if(historyError)$('history').append(node('p','기록을 불러오지 못했습니다. 보스 현황은 계속 표시됩니다.','hint'));for(const h of history.slice(0,60)){const row=node('div',`#${h.id} ${h.name||(h.action==='server-open'?'서버오픈':h.action==='server-open-undo'?'서버오픈 복구':'전체')} · ${h.action==='auto-miss'?'자동 멍':h.action}${h.count?' '+h.count+'회':''} · ${date(h.at)}${h.actor?' · 입력: '+h.actor:''}`,'record');if(isAdmin&&h.previous&&!h.undoneAt)row.append(button('기록 복구',async()=>{if(!confirm('해당 변경 직전 상태로 복구할까요?'))return false;await post('/api/admin/undo',{eventId:h.id});},'secondary'));$('history').append(row);}$('summary').textContent=`전체 ${bosses.filter(b=>!b.hidden).length}종 · 예정 ${bosses.filter(b=>!b.hidden&&b.time).length}종 · 출현 확인 ${bosses.filter(b=>!b.hidden&&b.time&&Date.parse(b.time)<=serverNow()).length}종`;say(`${historyError?'보스 현황 동기화 완료 · 기록 조회 오류':'동기화 완료'} · ${date(serverNow())}`);return true;}catch(e){if(key===sessionKey)say(`연결 대기 / 오류: ${e.message} · 절전 해제 후 새로고침하세요`);return false;}finally{inflight=false;if(pendingLoad){const forceQueued=pendingForce;pendingLoad=false;pendingForce=false;const waiters=loadWaiters.splice(0);if(key)void load(forceQueued).then(result=>waiters.forEach(resolve=>resolve(result===true)),()=>waiters.forEach(resolve=>resolve(false)));else waiters.forEach(resolve=>resolve(false));}}}
 let connecting = false;
 function applySession(session) {
  isAdmin = session.admin;
@@ -98,6 +98,8 @@ function applySession(session) {
  maintenance = session.maintenance === true;
  sampleClock(session.serverTime);
  $('admin').hidden = !isAdmin;
+ serverOpenShortcut.hidden = !isAdmin;
+ updateServerOpenDate();
  $('passwordSettings').hidden = !isAdmin || session.passwordRotation !== true;
  showMaintenance();
  versionInfo.textContent = [nativeVersion && 'Android '+nativeVersion, session.version && '서버 '+session.version].filter(Boolean).join(' · ');
@@ -173,6 +175,9 @@ function endSession(message) {
  $('login').hidden = false;
  $('board').hidden = true;
  $('admin').hidden = true;
+ serverOpenShortcut.hidden = true;
+ serverOpenForm.reset();
+ serverOpenResult.textContent = '';
  $('passwordForm').reset();
  $('passwordSettings').open = false;
  $('token').value = '';
@@ -230,17 +235,54 @@ $('passwordForm').onsubmit = event => {
 $('backup').onclick=()=>perform(async()=>{const response=await api('/api/admin/backup');const blob=await response.blob();if(nativePort){nativePort.postMessage(JSON.stringify({action:'exportBackup',backup:await blob.text()}));return false;}if(window.BossBackup){window.BossBackup.save(await blob.text());return false;}const url=URL.createObjectURL(blob),a=node('a');a.href=url;a.download=`boss-backup-${new Date().toISOString().slice(0,10)}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(url),10000);return false;});
 $('restore').onclick=()=>perform(async()=>{const f=$('restoreFile').files[0];if(!f)throw Error('백업 파일을 선택하세요');if(f.size>1500000)throw Error('백업은 1.5MB 이하');const snapshot=JSON.parse(await f.text());if(!confirm('전체 데이터를 이 백업으로 복원할까요?'))return false;await post('/api/admin/restore',{snapshot,confirm:'RESTORE'});});
 $('backups').onclick=()=>perform(async()=>{const items=await json('/api/admin/backups');$('backupList').replaceChildren();for(const x of items){const row=node('div',`${x.created_at?date(x.created_at):x.id} · ${x.reason||'자동 백업'}`,'record');row.append(button('복원',async()=>{if(!confirm('선택한 자동 백업으로 복원할까요?'))return false;await post('/api/admin/restore',{backupId:x.id,confirm:'RESTORE'});},'secondary'));$('backupList').append(row);}return false;});
-// Administrator-only server opening, using the same HHMM API as Discord.
-const serverOpenTime=node('input');serverOpenTime.id='serverOpenTime';serverOpenTime.type='text';serverOpenTime.inputMode='numeric';serverOpenTime.maxLength=4;serverOpenTime.placeholder='1600';
-const serverOpenLabel=node('label','서버오픈 시간 (HHMM, 한국시간)');serverOpenLabel.htmlFor=serverOpenTime.id;serverOpenLabel.append(serverOpenTime);
-const serverOpenButton=button('서버오픈 적용',async()=>{if(!isAdmin)throw Error('관리자 권한이 필요합니다');const time=serverOpenTime.value.trim();if(!/^(?:[01][0-9]|2[0-3])[0-5][0-9]$/.test(time))throw Error('시간을 HHMM 형식으로 입력하세요 (예: 1600)');if(!confirm('오늘 '+time.slice(0,2)+':'+time.slice(2)+' 기준으로 일반 보스 시간을 재계산할까요?'))return false;await post('/api/admin/server-open',{time});serverOpenTime.value='';},'secondary');
-$('admin').prepend(serverOpenLabel,serverOpenButton);
-$('logout').addEventListener('click',()=>{serverOpenTime.value='';});
+const serverOpenPanel = node('section');
+serverOpenPanel.id = 'serverOpenPanel';
+const serverOpenForm = node('form');
+const serverOpenDate = node('p', '', 'hint');
+const serverOpenResult = node('p', '', 'hint');
+serverOpenResult.setAttribute('role','status');
+const [serverOpenLabel, serverOpenTime] = input('서버오픈 시각 (시·분, 한국시간)', '', 'time');
+serverOpenTime.required = true;
+serverOpenTime.step = 60;
+const serverOpenButton = node('button','서버오픈 적용');
+serverOpenButton.type = 'submit';
+serverOpenForm.append(serverOpenLabel, serverOpenButton, serverOpenResult);
+serverOpenPanel.append(node('h2','서버오픈'), serverOpenDate, serverOpenForm);
+const serverOpenShortcut = node('button','관리자 · 서버오픈');
+serverOpenShortcut.type = 'button';
+serverOpenShortcut.hidden = true;
+serverOpenShortcut.onclick = () => {
+ serverOpenPanel.scrollIntoView({block:'start'});
+};
+$('settingsSection').append(serverOpenShortcut);
+function updateServerOpenDate() {
+ if (!isAdmin) return;
+ serverOpenDate.textContent = '적용 날짜 · ' + new Intl.DateTimeFormat('ko-KR', {
+  timeZone:'Asia/Seoul', dateStyle:'full'
+ }).format(serverNow()) + ' · 일반 보스 일정 재계산, 고정 보스 유지';
+}
+serverOpenForm.onsubmit = event => {
+ event.preventDefault();
+ if (!isAdmin || !key || mutation) return;
+ const time = serverOpenTime.value;
+ if (!/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(time)) return;
+ serverOpenResult.textContent = '';
+ const requestKey = key;
+ void perform(async () => {
+  const applied = await post('/api/admin/server-open', {time:time.replace(':','')});
+  if (key !== requestKey) return false;
+  serverOpenTime.value = '';
+  serverOpenResult.textContent = applied.duplicate
+   ? `이미 적용된 시각입니다. 기록 #${applied.eventId}`
+   : `${date(applied.openTime)} 적용 · 일반 보스 ${applied.updated.length}종 · 기록 #${applied.eventId}`;
+ });
+};
 $('reset').onclick=()=>perform(async()=>{if(prompt('전체 시간·멍을 초기화하려면 RESET 입력')!=='RESET')return false;await post('/api/admin/reset',{confirm:'RESET'});});
 setInterval(() => {
  if (!key || document.hidden) return;
  tick();
  if (!nativePort) checkBossAlerts();
+ if (isAdmin) updateServerOpenDate();
  $('serverClock').textContent = clockSample ? '서버 시각 · '+date(serverNow()) : '서버 시각 확인 중';
 }, 1000);
 // Do not discard a clan member's in-progress reservation or admin edits during refresh.
@@ -363,7 +405,7 @@ fontLabel.append(fontSelect);
 applyFont();
 const versionInfo = $('versionInfo');
 const updateLink = node('a', 'APK 빌드 및 업데이트 확인');
-updateLink.href = 'https://github.com/bs8763/LineageM-Boss-Alarm/actions/workflows/build.yml?query=branch%3Afix%2Fandroid-notification-delivery+event%3Aworkflow_dispatch+is%3Asuccess';
+updateLink.href = 'https://github.com/bs8763/LineageM-Boss-Alarm/actions/workflows/build.yml?query=branch%3Afix%2Fandroid-server-open+event%3Aworkflow_dispatch+is%3Asuccess';
 settingsSection.append(actorLabel, fontLabel, economyLabel, updateLink);
 function readPreference(key) {
  try { return localStorage.getItem(key); } catch { return null; }
@@ -500,6 +542,7 @@ auditPanel.append(node('summary','관리자 감사 이력'), button('감사 이�
  return false;
 }, 'secondary'), auditList);
 $('admin').append(auditPanel);
+$('admin').prepend(serverOpenPanel);
 
 function syncNativeAlarms(rows) {
  nativePort?.postMessage(JSON.stringify({
