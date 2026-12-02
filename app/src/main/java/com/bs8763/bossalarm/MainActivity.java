@@ -50,8 +50,6 @@ public class MainActivity extends Activity {
                 .setPositiveButton("종료", (d,w) -> finish()).show();
             return;
         }
-        createBossNotificationChannels();
-        BossAlarmReceiver.restore(this);
         board = new WebView(this);
         board.setBackgroundColor(0xff09090c);
         board.getSettings().setJavaScriptEnabled(true);
@@ -152,12 +150,30 @@ public class MainActivity extends Activity {
                 return true;
             }
         });
+        if (Build.VERSION.SDK_INT >= 30) {
+            getWindow().setDecorFitsSystemWindows(false);
+            board.setOnApplyWindowInsetsListener((view, insets) -> {
+                android.graphics.Insets safe = insets.getInsets(android.view.WindowInsets.Type.systemBars()
+                    | android.view.WindowInsets.Type.displayCutout() | android.view.WindowInsets.Type.ime());
+                view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+                return android.view.WindowInsets.CONSUMED;
+            });
+        }
         setContentView(board);
+        board.post(() -> {
+            try {
+                createBossNotificationChannels();
+                BossAlarmReceiver.restore(this);
+            } catch (RuntimeException failure) {
+                android.util.Log.w("BossAlarm", "Unable to initialize notifications", failure);
+            }
+        });
         board.loadUrl(origin + "/");
     }
 
     @Override protected void onResume() {
         super.onResume();
+        BossAlarmSync.reapply(this);
         BossAlarmSync.updateJobs(this, true);
     }
 
@@ -198,8 +214,8 @@ public class MainActivity extends Activity {
                 case "exportBackup" -> exportDocument(message.getString("backup"), "application/json", "boss-backup-", ".json");
                 default -> { }
             }
-        } catch (JSONException invalid) {
-            android.util.Log.w("BossAlarm", "Invalid board message");
+        } catch (JSONException | RuntimeException invalid) {
+            android.util.Log.w("BossAlarm", "Unable to handle board message", invalid);
         }
     }
 
@@ -271,7 +287,7 @@ public class MainActivity extends Activity {
 
     private void showQuietHoursSettings() {
         android.content.SharedPreferences prefs = getSharedPreferences("boss_alarm_settings", MODE_PRIVATE);
-        int start = prefs.getInt("quiet_start", -1), end = prefs.getInt("quiet_end", -1);
+        int start = BossAlarmPlan.readInt(prefs, "quiet_start", -1), end = BossAlarmPlan.readInt(prefs, "quiet_end", -1);
         String status = start >= 0 && end >= 0 && start != end
             ? String.format(java.util.Locale.KOREA, "%02d:%02d ~ %02d:%02d", start / 60, start % 60, end / 60, end % 60)
             : "OFF";
@@ -316,7 +332,7 @@ public class MainActivity extends Activity {
             return;
         }
         boolean[] checked = new boolean[ids.size()];
-        for (int i = 0; i < ids.size(); i++) checked[i] = prefs.getBoolean("boss_enabled:" + ids.get(i), true);
+        for (int i = 0; i < ids.size(); i++) checked[i] = BossAlarmPlan.readBoolean(prefs, "boss_enabled:" + ids.get(i), true);
         new AlertDialog.Builder(this).setTitle("보스별 알림")
             .setMultiChoiceItems(labels.toArray(new String[0]), checked, (d, i, on) -> checked[i] = on)
             .setPositiveButton("저장", (d, w) -> {
@@ -369,7 +385,7 @@ public class MainActivity extends Activity {
     private void showAlarmSoundSettings() {
         android.content.SharedPreferences prefs = getSharedPreferences("boss_alarm_settings", MODE_PRIVATE);
         String[] labels = {"무음 · 진동 없음", "소리만", "진동만", "소리 + 진동"};
-        int selected = prefs.getInt("channel_mask", 3);
+        int selected = BossAlarmPlan.readInt(prefs, "channel_mask", 3);
         final int[] choice = {selected >= 0 && selected <= 3 ? selected : 3};
         new AlertDialog.Builder(this)
             .setTitle("보스 알림 소리 및 진동")

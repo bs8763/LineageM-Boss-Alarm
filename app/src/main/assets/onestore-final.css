@@ -195,3 +195,5 @@ main{padding-bottom:calc(112px + env(safe-area-inset-bottom,0px))}
 .action-link{display:inline-block;padding:10px 12px;border-radius:8px;margin:4px}
 :root[data-font="115"] :is(p,label,.hint,.record,.boss .badge){font-size:1em}
 :root[data-font="130"] :is(p,label,.hint,.record,.boss .badge){font-size:1.15em}
+
+.native-alarm-action{background:linear-gradient(#861e33,#521321);color:#ffe0a0;border:1px solid #b78a53}

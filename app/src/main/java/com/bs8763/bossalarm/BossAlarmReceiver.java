@@ -27,7 +27,7 @@ public final class BossAlarmReceiver extends BroadcastReceiver {
     }
 
     static boolean enabled(Context context) {
-        return BossAlarmPlan.settings(context).getBoolean("enabled", false);
+        return BossAlarmPlan.readBoolean(BossAlarmPlan.settings(context), "enabled", false);
     }
 
     static boolean setEnabled(Context context, boolean enabled) {
@@ -63,7 +63,7 @@ public final class BossAlarmReceiver extends BroadcastReceiver {
                          int mask, int minutes, boolean oddHour) {
         if (!enabled(context) || !canNotify(context) || at <= System.currentTimeMillis()) return;
         SharedPreferences pending = pendingAlarms(context);
-        JSONObject previous = parse(pending.getString(key, null));
+        JSONObject previous = parse(pending.getAll().get(key));
         if (previous != null) {
             long previousTime = previous.optLong("at");
             long now = System.currentTimeMillis();
@@ -96,8 +96,8 @@ public final class BossAlarmReceiver extends BroadcastReceiver {
             return;
         }
         long at = entry.optLong("at");
-        PendingIntent alarm = token(context, key, entry.optString("generation"), PendingIntent.FLAG_UPDATE_CURRENT);
         try {
+            PendingIntent alarm = token(context, key, entry.optString("generation"), PendingIntent.FLAG_UPDATE_CURRENT);
             if (canScheduleExactly(context)) {
                 try {
                     alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, alarm);
@@ -114,6 +114,14 @@ public final class BossAlarmReceiver extends BroadcastReceiver {
     }
 
     static void cancel(Context context, String key) {
+        try {
+            cancelRegistration(context, key);
+        } catch (RuntimeException failure) {
+            android.util.Log.w("BossAlarm", "Unable to cancel local alarm", failure);
+        }
+    }
+
+    private static void cancelRegistration(Context context, String key) {
         pendingAlarms(context).edit().remove(key).commit();
         PendingIntent pending = token(context, key, null, PendingIntent.FLAG_NO_CREATE);
         if (pending != null) {
@@ -153,6 +161,7 @@ public final class BossAlarmReceiver extends BroadcastReceiver {
             cancelAll(context);
             return;
         }
+        if (!canNotify(context)) return;
         long now = System.currentTimeMillis();
         for (Map.Entry<String, ?> saved : pendingAlarms(context).getAll().entrySet()) {
             JSONObject row = parse(saved.getValue());
@@ -175,8 +184,8 @@ public final class BossAlarmReceiver extends BroadcastReceiver {
     // Quiet hours use the device's local clock.
     static boolean quietAt(Context context, long time) {
         SharedPreferences prefs = BossAlarmPlan.settings(context);
-        int start = prefs.getInt("quiet_start", -1);
-        int end = prefs.getInt("quiet_end", -1);
+        int start = BossAlarmPlan.readInt(prefs, "quiet_start", -1);
+        int end = BossAlarmPlan.readInt(prefs, "quiet_end", -1);
         if (start < 0 || start >= 1440 || end < 0 || end >= 1440 || start == end) return false;
         java.util.Calendar clock = java.util.Calendar.getInstance();
         clock.setTimeInMillis(time);
@@ -185,6 +194,14 @@ public final class BossAlarmReceiver extends BroadcastReceiver {
     }
 
     @Override public void onReceive(Context context, Intent intent) {
+        try {
+            receive(context, intent);
+        } catch (RuntimeException failure) {
+            android.util.Log.w("BossAlarm", "Unable to handle local alarm", failure);
+        }
+    }
+
+    private void receive(Context context, Intent intent) {
         if (Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())
                 || Intent.ACTION_TIME_CHANGED.equals(intent.getAction())
                 || AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED.equals(intent.getAction())) {
@@ -194,7 +211,7 @@ public final class BossAlarmReceiver extends BroadcastReceiver {
         }
         if (!enabled(context) || intent.getData() == null) return;
         String key = intent.getData().getLastPathSegment();
-        JSONObject entry = key == null ? null : parse(pendingAlarms(context).getString(key, null));
+        JSONObject entry = key == null ? null : parse(pendingAlarms(context).getAll().get(key));
         String generation = intent.getStringExtra("generation");
         if (entry == null || generation == null || !generation.equals(entry.optString("generation"))) return;
 
@@ -206,7 +223,7 @@ public final class BossAlarmReceiver extends BroadcastReceiver {
         }
         if (!pendingAlarms(context).edit().remove(key).commit()) return;
         String bossId = entry.optString("bossId");
-        if (!BossAlarmPlan.settings(context).getBoolean("boss_enabled:" + bossId, true)
+        if (!BossAlarmPlan.readBoolean(BossAlarmPlan.settings(context), "boss_enabled:" + bossId, true)
                 || BossSessionStore.read(context) == null) return;
         if (entry.optBoolean("oddHour")) scheduleNextOddHour(context, key, entry, now);
         BossAlarmSync.updateJobs(context, true);

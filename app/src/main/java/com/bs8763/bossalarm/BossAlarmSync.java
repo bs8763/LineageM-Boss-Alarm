@@ -39,9 +39,18 @@ public final class BossAlarmSync extends JobService {
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     static void updateJobs(Context context, boolean refresh) {
+        try {
+            scheduleJobs(context, refresh);
+        } catch (RuntimeException failure) {
+            android.util.Log.w("BossAlarm", "Unable to update alarm jobs", failure);
+        }
+    }
+
+    private static void scheduleJobs(Context context, boolean refresh) {
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);
         if (scheduler == null) return;
-        if (!BossAlarmReceiver.enabled(context) || BossSessionStore.read(context) == null) {
+        if (!BossAlarmReceiver.enabled(context) || !BossAlarmReceiver.canNotify(context)
+                || BossSessionStore.read(context) == null) {
             scheduler.cancel(PERIODIC_JOB);
             scheduler.cancel(QUICK_JOB);
             return;
@@ -76,18 +85,18 @@ public final class BossAlarmSync extends JobService {
             timestamp = 0;
         }
         if (timestamp < appliedServerTime) return;
-        BossAlarmPlan.reconcile(context, rows, underMaintenance);
         appliedRows = rows;
         appliedServerTime = timestamp;
         maintenance = underMaintenance;
+        reapply(context);
     }
 
     static void reapply(Context context) {
         if (appliedRows == null) return;
         try {
             BossAlarmPlan.reconcile(context, appliedRows, maintenance);
-        } catch (JSONException invalid) {
-            android.util.Log.w("BossAlarm", "Unable to reuse alarm snapshot");
+        } catch (JSONException | RuntimeException invalid) {
+            android.util.Log.w("BossAlarm", "Unable to reuse alarm snapshot", invalid);
         }
     }
 
@@ -97,7 +106,7 @@ public final class BossAlarmSync extends JobService {
 
     @Override public boolean onStartJob(JobParameters params) {
         String token = BossSessionStore.read(this);
-        if (token == null || !BossAlarmReceiver.enabled(this)) return false;
+        if (token == null || !BossAlarmReceiver.enabled(this) || !BossAlarmReceiver.canNotify(this)) return false;
         running.put(params.getJobId(), params);
         new Thread(() -> refresh(params, token), "boss-alarm-sync").start();
         return true;
@@ -105,7 +114,8 @@ public final class BossAlarmSync extends JobService {
 
     @Override public boolean onStopJob(JobParameters params) {
         running.remove(params.getJobId(), params);
-        return BossAlarmReceiver.enabled(this) && BossSessionStore.read(this) != null;
+        return BossAlarmReceiver.enabled(this) && BossAlarmReceiver.canNotify(this)
+            && BossSessionStore.read(this) != null;
     }
 
     private void refresh(JobParameters params, String token) {
@@ -136,7 +146,7 @@ public final class BossAlarmSync extends JobService {
                 JSONArray rows = new JSONArray(new String(buffer.toByteArray(), StandardCharsets.UTF_8));
                 finish(params, token, rows, maintenance, serverTime, false, false);
             }
-        } catch (IOException | JSONException error) {
+        } catch (IOException | JSONException | RuntimeException error) {
             finish(params, token, null, false, null, false, true);
         } finally {
             if (connection != null) connection.disconnect();

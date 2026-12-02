@@ -35,14 +35,16 @@ android {
             minifyEnabled false
         }
     }
+    if (providers.gradleProperty('signedAlarmTest').isPresent()) testBuildType 'release'
     namespace 'com.bs8763.bossalarm'
     compileSdk 35
     defaultConfig {
         applicationId 'com.bs8763.bossalarm'
         minSdk 26
         targetSdk 35
-        versionCode 9
-        versionName '3.1.1-native'
+        testInstrumentationRunner 'com.bs8763.bossalarm.AlarmUpdateTest'
+        versionCode 10
+        versionName '3.1.2-native'
         buildConfigField 'String', 'APP_URL', '"' + configuredUrl + '"'
     }
     buildFeatures { buildConfig true }

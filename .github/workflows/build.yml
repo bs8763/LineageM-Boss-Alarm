@@ -56,15 +56,11 @@ jobs:
           set -eu
           cp public/index.html app/src/main/assets/index.html
           cp public/manifest.webmanifest app/src/main/assets/manifest.webmanifest
-          cp public/app.js app/src/main/assets/app.js
           cp public/style.css app/src/main/assets/style.css
-          cp public/onestore-final.css app/src/main/assets/onestore-final.css
           cp public/boss-icon.svg app/src/main/assets/boss-icon.svg
           cmp public/index.html app/src/main/assets/index.html
           cmp public/manifest.webmanifest app/src/main/assets/manifest.webmanifest
-          cmp public/app.js app/src/main/assets/app.js
           cmp public/style.css app/src/main/assets/style.css
-          cmp public/onestore-final.css app/src/main/assets/onestore-final.css
           cmp public/boss-icon.svg app/src/main/assets/boss-icon.svg
       - name: Test Android alarm times
         run: |
@@ -87,8 +83,11 @@ jobs:
           retention-days: 14
 
   release:
-    if: ((github.event_name == 'workflow_dispatch' || github.event_name == 'push') && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/server-open-auto-miss-aliases')) || (github.event_name == 'pull_request' && github.head_ref == 'integration/server-open-auto-miss-aliases')
+    if: ((github.event_name == 'workflow_dispatch' || github.event_name == 'push') && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/server-open-auto-miss-aliases' || github.ref == 'refs/heads/fix/android-notification-launch')) || (github.event_name == 'pull_request' && github.head_ref == 'integration/server-open-auto-miss-aliases')
     needs: test
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -126,15 +125,11 @@ jobs:
           set -eu
           cp public/index.html app/src/main/assets/index.html
           cp public/manifest.webmanifest app/src/main/assets/manifest.webmanifest
-          cp public/app.js app/src/main/assets/app.js
           cp public/style.css app/src/main/assets/style.css
-          cp public/onestore-final.css app/src/main/assets/onestore-final.css
           cp public/boss-icon.svg app/src/main/assets/boss-icon.svg
           cmp public/index.html app/src/main/assets/index.html
           cmp public/manifest.webmanifest app/src/main/assets/manifest.webmanifest
-          cmp public/app.js app/src/main/assets/app.js
           cmp public/style.css app/src/main/assets/style.css
-          cmp public/onestore-final.css app/src/main/assets/onestore-final.css
           cmp public/boss-icon.svg app/src/main/assets/boss-icon.svg
       - name: Build signed release APK
         env:
@@ -143,7 +138,7 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           BOSS_APP_URL: ${{ vars.BOSS_APP_URL || 'https://ami37pk16s.apps.bot-hosting.cloud' }}
-        run: gradle --no-daemon :app:lintRelease :app:assembleRelease
+        run: gradle --no-daemon -PsignedAlarmTest :app:lintRelease :app:assembleRelease :app:assembleReleaseAndroidTest
       - name: Verify bundled offline clan interface
         shell: bash
         run: |
@@ -156,7 +151,7 @@ jobs:
           unzip -p "$APK" assets/index.html | grep -q 'fixedSection' || { echo "::error::Fixed boss section missing from APK"; exit 1; }
           unzip -p "$APK" assets/index.html | grep -q '5분 미확인 시 자동 멍 처리' || { echo "::error::APK does not contain the 5-minute auto-miss rule"; exit 1; }
           for asset in index.html style.css onestore-final.css app.js boss-icon.svg manifest.webmanifest; do
-            cmp "public/$asset" <(unzip -p "$APK" "assets/$asset") || { echo "::error::Stale bundled APK asset: $asset"; exit 1; }
+            cmp "app/src/main/assets/$asset" <(unzip -p "$APK" "assets/$asset") || { echo "::error::Stale bundled APK asset: $asset"; exit 1; }
           done
       - name: Verify APK update compatibility and checksum
         env:
@@ -172,6 +167,10 @@ jobs:
           grep -E "^package: name='com\.bs8763\.bossalarm' versionCode='[0-9]+'" "$RUNNER_TEMP/apk-badging.txt"
           VERSION_CODE=$(sed -n "s/^package: .* versionCode='\([0-9]*\)'.*/\1/p" "$RUNNER_TEMP/apk-badging.txt")
           test "$VERSION_CODE" -gt 7
+          if [[ "$GITHUB_REF" == refs/heads/fix/android-notification-launch ]]; then
+            test "$VERSION_CODE" -eq 10
+            grep -F "versionName='3.1.2-native'" "$RUNNER_TEMP/apk-badging.txt"
+          fi
           (cd app/build/outputs/apk/release && sha256sum app-release.apk > SHA256SUMS.txt)
       - name: Record release APK provenance
         shell: bash
@@ -191,3 +190,28 @@ jobs:
             app/build/outputs/apk/release/BUILD-INFO.txt
           if-no-files-found: error
           retention-days: 14
+
+      - name: Download previous signed APK
+        if: github.ref == 'refs/heads/fix/android-notification-launch'
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46792330063
+          name: LineageM-Boss-Alarm-signed-release-344ba6e309e8d505579121e4e77b76a8813bada9
+          path: ${{ runner.temp }}/previous-apk
+      - name: Enable KVM for signed upgrade test
+        if: github.ref == 'refs/heads/fix/android-notification-launch'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Test signed update, reboot and notification permissions
+        if: github.ref == 'refs/heads/fix/android-notification-launch'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: bash scripts/test-android-alarm-update.sh

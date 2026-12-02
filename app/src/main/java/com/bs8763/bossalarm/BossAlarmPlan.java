@@ -18,13 +18,23 @@ final class BossAlarmPlan {
         return context.getSharedPreferences("boss_alarm_settings", Context.MODE_PRIVATE);
     }
 
+    static int readInt(SharedPreferences prefs, String key, int fallback) {
+        try { return prefs.getInt(key, fallback); }
+        catch (ClassCastException invalid) { return fallback; }
+    }
+
+    static boolean readBoolean(SharedPreferences prefs, String key, boolean fallback) {
+        try { return prefs.getBoolean(key, fallback); }
+        catch (ClassCastException invalid) { return fallback; }
+    }
+
     static int leadMask(SharedPreferences preferences) {
         int migrated = 1 << (BossAlarmTimes.LEAD_MINUTES.length - 1);
-        int legacy = preferences.getInt("lead_minutes", 0);
+        int legacy = readInt(preferences, "lead_minutes", 0);
         for (int index = 0; index < BossAlarmTimes.LEAD_MINUTES.length; index++) {
             if (BossAlarmTimes.LEAD_MINUTES[index] == legacy) migrated = 1 << index;
         }
-        return preferences.getInt("lead_mask", migrated) & 31;
+        return readInt(preferences, "lead_mask", migrated) & 31;
     }
 
     static void reconcile(Context context, JSONArray rows, boolean maintenance) throws JSONException {
@@ -35,7 +45,7 @@ final class BossAlarmPlan {
         }
         if (rows.length() > 1024) return;
         SharedPreferences prefs = settings(context);
-        int mask = prefs.getInt("channel_mask", 3);
+        int mask = readInt(prefs, "channel_mask", 3);
         if (mask < 0 || mask > 3) mask = 3;
         int leads = leadMask(prefs);
         long now = System.currentTimeMillis();
@@ -51,7 +61,7 @@ final class BossAlarmPlan {
             String id = row.getString("id");
             String name = row.getString("name");
             if (id.isEmpty() || id.length() > 128 || name.length() > 128 || row.optBoolean("hidden")
-                || !prefs.getBoolean("boss_enabled:" + id, true)) continue;
+                || !readBoolean(prefs, "boss_enabled:" + id, true)) continue;
             boolean oddHour = row.optBoolean("oddHourNoticeOnly") || "boss-21".equals(id);
             if (oddHour) {
                 String key = "board:" + id + ":0";
