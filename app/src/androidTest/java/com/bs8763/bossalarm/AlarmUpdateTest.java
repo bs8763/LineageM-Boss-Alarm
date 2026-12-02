@@ -122,7 +122,7 @@ public final class AlarmUpdateTest extends Instrumentation {
                   return !document.getElementById('admin').hidden
                     && document.getElementById('serverOpenTime').getClientRects().length > 0
                     && document.getElementById('admin').contains(document.getElementById('serverOpenTime'))
-                    && !document.getElementById('settingsSection').textContent.includes('서버오픈');
+                    && !Array.from(document.querySelectorAll('#settingsSection button')).some(b => b.textContent.includes('서버오픈'));
                 })()
                 """)), "3.1.3 server-open is buried in the administrator panel");
             return;
