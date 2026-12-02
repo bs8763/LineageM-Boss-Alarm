@@ -64,8 +64,8 @@ jobs:
           if [[ -n "$SOURCE_CA_CERT" ]]; then printf '%s\n' "$SOURCE_CA_CERT" > "$work/source-ca.pem"; fi
           chmod 700 "$work"
           if ! docker run --rm --network host --user "$(id -u):$(id -g)" -e PGDATABASE -e PGOPTIONS \
-            -v "$work:/backup" postgres:18 pg_dump -Fc --lock-wait-timeout=10s \
-            --no-password --file=/backup/production.dump >"$work/dump.log" 2>&1; then
+            -v "$work:/backup" postgres:18 sh -c \
+            'exec pg_dump --dbname="$PGDATABASE" -Fc --lock-wait-timeout=10s --no-password --file=/backup/production.dump' >"$work/dump.log" 2>&1; then
             if grep -Eiq 'certificate verify failed|certificate verification failed|root certificate|certificate.*does not match|self.signed certificate' "$work/dump.log"; then
               echo "::error::TLS certificate verification failed for the source database."
             elif grep -Eiq 'authentication failed|no password supplied|no pg_hba.conf entry' "$work/dump.log"; then
