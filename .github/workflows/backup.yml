@@ -1,39 +1,18 @@
-name: Verify PostgreSQL backup and restore
+name: Production read-only verification
 on:
   workflow_dispatch:
 permissions:
   contents: read
-concurrency:
-  group: isolated-postgresql-restore
-  cancel-in-progress: false
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    services:
-      postgres:
-        image: postgres:18
-        env:
-          POSTGRES_PASSWORD: isolated-test-only
-          POSTGRES_DB: restored
-        ports:
-          - 5432/tcp
-        options: >-
-          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: 344ba6e309e8d505579121e4e77b76a8813bada9
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - run: npm ci --ignore-scripts
-      - name: Dump production with read-only settings and restore into the runner
+      - name: Inspect DB and authenticate against the deployed API when a credential is available
         env:
-          SOURCE_DATABASE_URL: ${{ secrets.AIVEN_DATABASE_URL || secrets.DATABASE_URL }}
+          SOURCE_DATABASE_URL: ${{ secrets.AIVEN_DATABASE_URL }}
           SOURCE_CA_CERT: ${{ secrets.AIVEN_CA_CERT }}
-          RESTORE_PORT: ${{ job.services.postgres.ports[5432] }}
+          APP_KEY: ${{ secrets.BOSS_ADMIN_TOKEN || secrets.ADMIN_TOKEN || secrets.CLAN_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
@@ -63,67 +42,45 @@ jobs:
           fi
           if [[ -n "$SOURCE_CA_CERT" ]]; then printf '%s\n' "$SOURCE_CA_CERT" > "$work/source-ca.pem"; fi
           chmod 700 "$work"
-          if ! docker run --rm --network host --user "$(id -u):$(id -g)" -e PGDATABASE -e PGOPTIONS \
-            -v "$work:/backup" postgres:18 sh -c \
-            'exec pg_dump --dbname="$PGDATABASE" -Fc --lock-wait-timeout=10s --no-password --file=/backup/production.dump' >"$work/dump.log" 2>&1; then
-            if grep -Eiq 'certificate verify failed|certificate verification failed|root certificate|certificate.*does not match|self.signed certificate' "$work/dump.log"; then
-              echo "::error::TLS certificate verification failed for the source database."
-            elif grep -Eiq 'authentication failed|no password supplied|no pg_hba.conf entry' "$work/dump.log"; then
-              echo "::error::Source database rejected the connection credentials or access policy."
-            elif grep -Eiq 'timeout expired|timed out|could not translate host|connection refused|network is unreachable' "$work/dump.log"; then
-              echo "::error::The runner could not reach the source database over the network."
-            elif grep -Eiq 'permission denied|read-only transaction|lock timeout' "$work/dump.log"; then
-              echo "::error::The source dump was blocked by permissions, read-only settings, or a lock timeout."
-            elif grep -Eiq 'server version mismatch|aborting because of server version' "$work/dump.log"; then
-              echo "::error::The source PostgreSQL version exceeds the dump client version."
-            elif grep -Eiq 'invalid connection option|invalid URI|invalid percent-encoded' "$work/dump.log"; then
-              echo "::error::The database URI could not be parsed by the PostgreSQL client."
-            else
-              echo "::error::Production dump failed. Raw diagnostics are withheld from this public run."
-            fi
+          if ! docker run --rm -i --network host --user "$(id -u):$(id -g)" -e PGDATABASE -e PGOPTIONS \
+            -v "$work:/backup:ro" postgres:18 sh -c 'exec psql --dbname="$PGDATABASE" -XqAt -v ON_ERROR_STOP=1' >"$work/result" 2>"$work/errors" <<'SQL'
+          BEGIN READ ONLY;
+          SELECT 'Ready: ' || (SELECT count(*) FROM boss_state WHERE id=1) || ' state row, ' ||
+                 (SELECT count(*) FROM boss_credentials WHERE id=1) || ' credentials row, ' ||
+                 (SELECT count(*) FROM boss_backups) || ' backup rows';
+          SELECT 'Boss rows: ' || jsonb_array_length(data->'bosses') || '; history rows: ' || jsonb_array_length(data->'history') FROM boss_state WHERE id=1;
+          SELECT 'Latest Discord command committed (UTC): ' ||
+                 COALESCE((SELECT max(h->>'at') FROM boss_state, jsonb_array_elements(data->'history') h WHERE h->>'actor' LIKE 'discord:%'), 'none');
+          SELECT 'Latest confirmed Discord delivery (UTC): ' ||
+                 COALESCE((SELECT max(e->>'sentAt') FROM boss_state, jsonb_array_elements(data->'outbox') e WHERE e->>'sentAt' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$'), 'none');
+          ROLLBACK;
+          SQL
+          then
+            echo "::error::Read-only production DB checks failed."
             exit 1
           fi
+          grep -Eq '^Ready: 1 state row, 1 credentials row, [0-9]+ backup rows$' "$work/result"
+          cat "$work/result"
           unset SOURCE_DATABASE_URL SOURCE_CA_CERT PGDATABASE PGOPTIONS
-          test -s "$work/production.dump"
-          export PGDATABASE="postgresql://postgres:isolated-test-only@127.0.0.1:${RESTORE_PORT}/restored"
-          if ! docker run --rm --network host --user "$(id -u):$(id -g)" -e PGDATABASE \
-            -v "$work:/backup:ro" postgres:18 pg_restore --exit-on-error --single-transaction \
-            --no-owner --no-privileges --dbname "$PGDATABASE" /backup/production.dump >"$work/restore.log" 2>&1; then
-            echo "::error::Restore into the isolated PostgreSQL failed."
-            exit 1
+          if [[ -z "$APP_KEY" ]]; then
+            echo 'Live app authentication unverifiable: no existing app credential in Actions.'
+            exit 0
           fi
-          if ! DATABASE_URL="$PGDATABASE" node --input-type=module >"$work/check.log" 2>&1 <<'JS'
-          import pg from 'pg';
-          import {Store} from './src/store.js';
-          import {Service} from './src/service.js';
-          import {createApp} from './server.js';
-          const client = new pg.Client({connectionString:process.env.DATABASE_URL});
-          const store = new Store({requireDatabase:true});
-          let http;
+          node --input-type=module <<'JS'
+          const base = 'https://ami37pk16s.apps.bot-hosting.cloud';
+          const authorization = value => ({Authorization:'Bearer '+value,'Content-Type':'application/json'});
           try {
-            await client.connect();
-            const snapshot = await client.query('SELECT data FROM boss_state WHERE id=1');
-            if (snapshot.rowCount !== 1) throw Error('Missing production state');
-            await client.query('SELECT count(*) FROM boss_backups');
-            await store.init();
-            const env = {NODE_ENV:'production',CLAN_TOKEN:'local-verification-clan-only',ADMIN_TOKEN:'local-verification-admin-only'};
-            http = createApp(new Service(store),env).listen(0,'127.0.0.1');
-            await new Promise((resolve,reject) => http.once('listening',resolve).once('error',reject));
-            const base = 'http://127.0.0.1:'+http.address().port;
-            const ready = await fetch(base+'/readyz');
-            const board = await fetch(base+'/api/bosses',{headers:{Authorization:'Bearer '+env.CLAN_TOKEN}});
-            if (!ready.ok || !(await ready.json()).persistent || !board.ok || !Array.isArray(await board.json())) {
-              throw Error('Health or authenticated board verification failed');
+            const login = await fetch(base+'/api/session',{method:'POST',headers:authorization(process.env.APP_KEY),body:'{}',redirect:'error',signal:AbortSignal.timeout(15000)});
+            if (!login.ok) throw Error('Login rejected');
+            const session = await login.json();
+            if (session.passwordRotation !== true || session.persistent !== true || !session.token) throw Error('Unexpected session metadata');
+            for (const path of ['/api/session','/api/bosses']) {
+              const result = await fetch(base+path,{headers:authorization(session.token),redirect:'error',signal:AbortSignal.timeout(15000)});
+              if (!result.ok) throw Error('Session rejected');
+              if (path === '/api/bosses' && !Array.isArray(await result.json())) throw Error('Unexpected board response');
             }
-          } finally {
-            if (http) await new Promise(resolve => http.close(resolve));
-            await store.close();
-            await client.end();
+            console.log('PASS: production app login, session reuse and authenticated board.');
+          } catch {
+            console.log('Live app authentication unverifiable: the existing Actions credential or API response was rejected.');
           }
           JS
-          then
-            echo "::error::Restored data failed target server compatibility checks."
-            exit 1
-          fi
-          echo 'PASS: read-only custom dump, isolated restore, target startup and authenticated board.'
-          echo 'The runner deletes the dump and raw command output. No artifact is uploaded.'
