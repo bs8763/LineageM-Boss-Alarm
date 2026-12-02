@@ -31,7 +31,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - name: Dump production with read-only settings and restore into the runner
         env:
-          SOURCE_DATABASE_URL: ${{ secrets.DATABASE_URL || secrets.AIVEN_DATABASE_URL }}
+          SOURCE_DATABASE_URL: ${{ secrets.AIVEN_DATABASE_URL || secrets.DATABASE_URL }}
           SOURCE_CA_CERT: ${{ secrets.AIVEN_CA_CERT }}
           RESTORE_PORT: ${{ job.services.postgres.ports[5432] }}
         shell: bash
@@ -66,7 +66,21 @@ jobs:
           if ! docker run --rm --network host --user "$(id -u):$(id -g)" -e PGDATABASE -e PGOPTIONS \
             -v "$work:/backup" postgres:18 pg_dump -Fc --lock-wait-timeout=10s \
             --no-password --file=/backup/production.dump >"$work/dump.log" 2>&1; then
-            echo "::error::Production dump failed. Check network access, Aiven CA and database read permissions."
+            if grep -Eiq 'certificate verify failed|certificate verification failed|root certificate|certificate.*does not match|self.signed certificate' "$work/dump.log"; then
+              echo "::error::TLS certificate verification failed for the source database."
+            elif grep -Eiq 'authentication failed|no password supplied|no pg_hba.conf entry' "$work/dump.log"; then
+              echo "::error::Source database rejected the connection credentials or access policy."
+            elif grep -Eiq 'timeout expired|timed out|could not translate host|connection refused|network is unreachable' "$work/dump.log"; then
+              echo "::error::The runner could not reach the source database over the network."
+            elif grep -Eiq 'permission denied|read-only transaction|lock timeout' "$work/dump.log"; then
+              echo "::error::The source dump was blocked by permissions, read-only settings, or a lock timeout."
+            elif grep -Eiq 'server version mismatch|aborting because of server version' "$work/dump.log"; then
+              echo "::error::The source PostgreSQL version exceeds the dump client version."
+            elif grep -Eiq 'invalid connection option|invalid URI|invalid percent-encoded' "$work/dump.log"; then
+              echo "::error::The database URI could not be parsed by the PostgreSQL client."
+            else
+              echo "::error::Production dump failed. Raw diagnostics are withheld from this public run."
+            fi
             exit 1
           fi
           unset SOURCE_DATABASE_URL SOURCE_CA_CERT PGDATABASE PGOPTIONS
