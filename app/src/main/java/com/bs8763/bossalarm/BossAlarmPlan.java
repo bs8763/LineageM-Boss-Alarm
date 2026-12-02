@@ -37,6 +37,11 @@ final class BossAlarmPlan {
         return readInt(preferences, "lead_mask", migrated) & 31;
     }
 
+    static int channelMask(SharedPreferences prefs) {
+        int mask = readInt(prefs, "channel_mask", 3);
+        return mask >= 0 && mask <= 3 ? mask : 3;
+    }
+
     static void reconcile(Context context, JSONArray rows, boolean maintenance) throws JSONException {
         if (!BossAlarmReceiver.enabled(context)) return;
         if (maintenance) {
@@ -45,8 +50,7 @@ final class BossAlarmPlan {
         }
         if (rows.length() > 1024) return;
         SharedPreferences prefs = settings(context);
-        int mask = readInt(prefs, "channel_mask", 3);
-        if (mask < 0 || mask > 3) mask = 3;
+        int mask = channelMask(prefs);
         int leads = leadMask(prefs);
         long now = System.currentTimeMillis();
         Set<String> active = new HashSet<>();

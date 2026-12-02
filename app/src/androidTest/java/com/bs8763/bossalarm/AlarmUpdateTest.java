@@ -3,6 +3,15 @@ package com.bs8763.bossalarm;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.app.PendingIntent;
+import android.app.NotificationManager;
+import android.app.Notification;
+import android.webkit.WebView;
+import android.content.IntentFilter;
+import android.provider.Settings;
+import java.util.Arrays;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import android.app.job.JobScheduler;
 import android.content.Context;
 import android.content.Intent;
@@ -33,22 +42,41 @@ public final class AlarmUpdateTest extends Instrumentation {
             if ("seed".equals(mode)) {
                 require(BossSessionStore.save(context, SESSION), "save encrypted session");
                 require(settings.edit().putBoolean("enabled", true).putBoolean("boss_enabled:" + BOSS_ID, false)
-                    .putInt("lead_mask", 5).putInt("quiet_start", 60).commit(), "save alarm preferences");
+                    .putInt("lead_mask", 5).putInt("quiet_start", 60).putInt("quiet_end", 60).commit(), "save alarm preferences");
                 JSONObject entry = new JSONObject().put("generation", "update-fixture")
                     .put("bossId", "boss-02").put("name", "테스트")
                     .put("at", System.currentTimeMillis() + 3600000).put("mask", 3);
                 require(pending.edit().putString(ALARM, entry.toString()).commit(), "save pending alarm");
+            } else if ("off".equals(mode)) {
+                require(BossAlarmReceiver.setEnabled(context, false), "persist master OFF");
+                require(settings.edit().putBoolean("boss_enabled:" + BOSS_ID, true).commit(), "persist individual ON");
+            } else if ("rearm".equals(mode)) {
+                require(!BossAlarmReceiver.enabled(context), "master OFF retained after process exit");
+                require(settings.getBoolean("boss_enabled:" + BOSS_ID, false), "individual ON retained");
+                require(BossAlarmReceiver.setEnabled(context, true), "persist master ON");
+                require(settings.edit().putBoolean("boss_enabled:" + BOSS_ID, false)
+                    .remove("quiet_start").remove("quiet_end").commit(), "persist individual OFF");
+                Activity board = launch(context);
+                runOnMainSync(() -> BossAlarmReceiver.schedule(context, "background-fixture", "boss-02",
+                    "백그라운드 검증", System.currentTimeMillis() + 10000, 3, 0, false));
+                require("백그라운드 검증".equals(BossAlarmReceiver.nextAlarm(context).getString("name")), "next scheduled boss");
+                runOnMainSync(board::finish);
+            } else if ("received".equals(mode)) {
+                NotificationManager manager = context.getSystemService(NotificationManager.class);
+                require(Arrays.stream(manager.getActiveNotifications()).anyMatch(n ->
+                    "background-fixture".equals(n.getTag())
+                    && "백그라운드 검증 출현".contentEquals(n.getNotification().extras.getCharSequence(Notification.EXTRA_TITLE))),
+                    "scheduled Android notification received in background");
+                require(!pending.contains("background-fixture"), "delivered reservation consumed");
             } else {
                 require(SESSION.equals(BossSessionStore.read(context)), "retained encrypted session");
                 require(settings.getBoolean("enabled", false), "retained alarm ON");
                 require(!settings.getBoolean("boss_enabled:" + BOSS_ID, true), "retained individual boss opt-out");
                 require(settings.getInt("lead_mask", -1) == 5 && settings.getInt("quiet_start", -1) == 60,
                     "retained lead time and quiet hours");
-                boolean allowed = "allowed".equals(mode);
+                boolean allowed = !"denied".equals(mode);
                 require(BossAlarmReceiver.canNotify(context) == allowed, "notification permission");
-                Activity board = startActivitySync(new Intent(context, MainActivity.class)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-                waitForIdleSync();
+                Activity board = launch(context);
                 JobScheduler scheduler = context.getSystemService(JobScheduler.class);
                 require((scheduler.getPendingJob(4102) != null) == allowed, "permission-aware periodic sync");
                 require(pending.contains(ALARM), "retained pending alarm");
@@ -58,6 +86,7 @@ public final class AlarmUpdateTest extends Instrumentation {
                     require(PendingIntent.getBroadcast(context, 0, trigger,
                         PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE) != null, "restored pending alarm");
                 }
+                if ("controls".equals(mode)) verifyControls(context, board);
                 runOnMainSync(board::finish);
             }
             result.putString("stream", "PASS " + mode + "\n");
@@ -66,6 +95,59 @@ public final class AlarmUpdateTest extends Instrumentation {
             result.putString("stream", "FAIL " + mode + ": " + failure + "\n");
             finish(Activity.RESULT_CANCELED, result);
         }
+    }
+
+    private Activity launch(Context context) {
+        Activity board = startActivitySync(new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        waitForIdleSync();
+        return board;
+    }
+
+    private void verifyControls(Context context, Activity activity) throws Exception {
+        android.view.ViewGroup container = activity.findViewById(android.R.id.content);
+        WebView board = (WebView) ((android.view.ViewGroup) container.getChildAt(0)).getChildAt(0);
+        String ready = "typeof nativeAlarmStatus !== 'undefined' && Boolean(nativePort)"
+            + " && nativeAlarmStatus.textContent.includes('알림 권한 허용')"
+            + " && nativeAlarmStatus.textContent.includes('배터리 최적화')"
+            + " && nativeNextAlarm.textContent.includes('테스트')";
+        for (int i = 0; i < 12 && !"true".equals(evaluate(board, ready)); i++) Thread.sleep(400);
+        require("true".equals(evaluate(board, ready)), "WebView shows permission, battery state and next boss");
+        checkSettingsButton(board, "알림 권한 설정", Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+        checkSettingsButton(board, "배터리 최적화 설정", Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+        evaluate(board, click("테스트 알림"));
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        for (int i = 0; i < 15; i++) {
+            if (Arrays.stream(manager.getActiveNotifications()).anyMatch(n -> "test-alarm".equals(n.getTag()))) return;
+            Thread.sleep(200);
+        }
+        throw new AssertionError("immediate test notification");
+    }
+
+    private void checkSettingsButton(WebView board, String label, String action) throws Exception {
+        ActivityMonitor monitor = addMonitor(new IntentFilter(action), null, true);
+        try {
+            evaluate(board, click(label));
+            for (int i = 0; i < 15 && monitor.getHits() == 0; i++) Thread.sleep(200);
+            require(monitor.getHits() > 0, label + " launches the matching system intent");
+        } finally {
+            removeMonitor(monitor);
+        }
+    }
+
+    private static String click(String name) {
+        return "Array.from(nativeAlarmControls.querySelectorAll('button')).find(b=>b.textContent==="
+            + JSONObject.quote(name) + ").click()";
+    }
+
+    private String evaluate(WebView board, String script) throws InterruptedException {
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicReference<String> value = new AtomicReference<>();
+        runOnMainSync(() -> board.evaluateJavascript(script, result -> {
+            value.set(result);
+            latch.countDown();
+        }));
+        require(latch.await(5, TimeUnit.SECONDS), "WebView response");
+        return value.get();
     }
 
     private static void require(boolean condition, String check) {

@@ -83,7 +83,7 @@ jobs:
           retention-days: 14
 
   release:
-    if: ((github.event_name == 'workflow_dispatch' || github.event_name == 'push') && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/server-open-auto-miss-aliases' || github.ref == 'refs/heads/fix/android-notification-launch')) || (github.event_name == 'pull_request' && github.head_ref == 'integration/server-open-auto-miss-aliases')
+    if: ((github.event_name == 'workflow_dispatch' || github.event_name == 'push') && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/server-open-auto-miss-aliases' || github.ref == 'refs/heads/fix/android-notification-delivery')) || (github.event_name == 'pull_request' && github.head_ref == 'integration/server-open-auto-miss-aliases')
     needs: test
     permissions:
       contents: read
@@ -167,9 +167,9 @@ jobs:
           grep -E "^package: name='com\.bs8763\.bossalarm' versionCode='[0-9]+'" "$RUNNER_TEMP/apk-badging.txt"
           VERSION_CODE=$(sed -n "s/^package: .* versionCode='\([0-9]*\)'.*/\1/p" "$RUNNER_TEMP/apk-badging.txt")
           test "$VERSION_CODE" -gt 7
-          if [[ "$GITHUB_REF" == refs/heads/fix/android-notification-launch ]]; then
-            test "$VERSION_CODE" -eq 10
-            grep -F "versionName='3.1.2-native'" "$RUNNER_TEMP/apk-badging.txt"
+          if [[ "$GITHUB_REF" == refs/heads/fix/android-notification-delivery ]]; then
+            test "$VERSION_CODE" -eq 11
+            grep -F "versionName='3.1.3-native'" "$RUNNER_TEMP/apk-badging.txt"
           fi
           (cd app/build/outputs/apk/release && sha256sum app-release.apk > SHA256SUMS.txt)
       - name: Record release APK provenance
@@ -192,21 +192,21 @@ jobs:
           retention-days: 14
 
       - name: Download previous signed APK
-        if: github.ref == 'refs/heads/fix/android-notification-launch'
+        if: github.ref == 'refs/heads/fix/android-notification-delivery'
         uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 46792330063
-          name: LineageM-Boss-Alarm-signed-release-344ba6e309e8d505579121e4e77b76a8813bada9
+          run-id: 46801319777
+          name: LineageM-Boss-Alarm-signed-release-b1056812eee2e3ae1b9fc04446231159f99e4155
           path: ${{ runner.temp }}/previous-apk
       - name: Enable KVM for signed upgrade test
-        if: github.ref == 'refs/heads/fix/android-notification-launch'
+        if: github.ref == 'refs/heads/fix/android-notification-delivery'
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Test signed update, reboot and notification permissions
-        if: github.ref == 'refs/heads/fix/android-notification-launch'
+        if: github.ref == 'refs/heads/fix/android-notification-delivery'
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35

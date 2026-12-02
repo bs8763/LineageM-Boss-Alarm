@@ -192,10 +192,12 @@ window.addEventListener('message', event => {
  nativePort.onmessage = message => {
   let data;
   try { data = JSON.parse(message.data); } catch { return; }
+  if (data.alarmStatus) renderNativeAlarmStatus(data.alarmStatus);
   if (typeof data.version === 'string') nativeVersion = data.version;
   if (typeof data.session === 'string' && data.session) void connect(data.session, true);
  };
  nativePort.postMessage(JSON.stringify({action:'read'}));
+ nativePort.postMessage(JSON.stringify({action:'alarmStatus'}));
 });
 $('refresh').onclick=()=>load(true);$('search').oninput=render;
 // Allow keyboard-only clan login without retaining the password after logout.
@@ -274,10 +276,27 @@ alertSection.append(node('h2','보스 알림'));
 $('settingsSection').before(alertSection);
 const nativeAlarmControls = node('div');
 nativeAlarmControls.hidden = true;
-for (const [path, label] of [['settings','알림 설정'],['permission','알림 권한 설정']]) {
- const link = node('a', label, 'action-link native-alarm-action');
- link.href = 'bossalarm://local/'+path;
- nativeAlarmControls.append(link);
+const nativeAlarmStatus = node('p', '알림 상태 확인 중', 'hint');
+nativeAlarmStatus.setAttribute('aria-live','polite');
+const nativeNextAlarm = node('p', '', 'hint');
+nativeAlarmControls.append(nativeAlarmStatus, nativeNextAlarm);
+for (const [action, label] of [
+ ['alarmSettings','알림 설정'], ['notificationSettings','알림 권한 설정'],
+ ['batterySettings','배터리 최적화 설정'], ['testAlarm','테스트 알림']
+]) {
+ const control = node('button', label, 'action-link native-alarm-action');
+ control.type = 'button';
+ control.onclick = () => nativePort?.postMessage(JSON.stringify({action}));
+ nativeAlarmControls.append(control);
+}
+function renderNativeAlarmStatus(state) {
+ const permission = !state.permitted ? '거부' : state.channelAllowed ? '허용' : '허용 · 선택한 채널 차단';
+ const battery = state.batteryExempt === null ? '확인 불가' : state.batteryExempt ? '제외됨' : '적용 중';
+ const exact = state.exact ? '허용' : '미허용 · 알림 지연 가능';
+ nativeAlarmStatus.textContent = `전체 알림 ${state.enabled?'ON':'OFF'} · 알림 권한 ${permission} · 배터리 최적화 ${battery} · 정확한 알림 ${exact}`;
+ nativeNextAlarm.textContent = state.next
+  ? `다음 알림 · ${state.next.name} · ${date(state.next.at)} (한국시간)`
+  : '다음 알림 · 예약 없음';
 }
 alertSection.append(nativeAlarmControls);
 const alertPanel = node('details');
@@ -344,7 +363,7 @@ fontLabel.append(fontSelect);
 applyFont();
 const versionInfo = $('versionInfo');
 const updateLink = node('a', 'APK 빌드 및 업데이트 확인');
-updateLink.href = 'https://github.com/bs8763/LineageM-Boss-Alarm/actions/workflows/build.yml?query=branch%3Afix%2Fandroid-notification-launch+event%3Aworkflow_dispatch+is%3Asuccess';
+updateLink.href = 'https://github.com/bs8763/LineageM-Boss-Alarm/actions/workflows/build.yml?query=branch%3Afix%2Fandroid-notification-delivery+event%3Aworkflow_dispatch+is%3Asuccess';
 settingsSection.append(actorLabel, fontLabel, economyLabel, updateLink);
 function readPreference(key) {
  try { return localStorage.getItem(key); } catch { return null; }

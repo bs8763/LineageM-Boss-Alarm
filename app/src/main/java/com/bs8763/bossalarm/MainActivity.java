@@ -87,16 +87,6 @@ public class MainActivity extends Activity {
 
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
-                // Only a deliberate top-level action on the configured board may request permission.
-                if ("bossalarm".equals(uri.getScheme())) {
-                    if (request.isForMainFrame() && request.hasGesture()
-                        && sameOrigin(Uri.parse(view.getUrl() == null ? "" : view.getUrl()))
-                        && "local".equals(uri.getHost())) {
-                        if ("/permission".equals(uri.getPath())) requestBossNotificationPermission();
-                        else if ("/settings".equals(uri.getPath())) showBossAlarmSettings();
-                    }
-                    return true;
-                }
                 if (request.isForMainFrame() && isBundledPage(uri)) return false;
                 if (request.isForMainFrame() && request.hasGesture() && "https".equalsIgnoreCase(uri.getScheme())) {
                     try { startActivity(new Intent(Intent.ACTION_VIEW, uri)); }
@@ -167,7 +157,7 @@ public class MainActivity extends Activity {
         board.post(() -> {
             try {
                 createBossNotificationChannels();
-                BossAlarmReceiver.restore(this);
+                sendAlarmStatus();
             } catch (RuntimeException failure) {
                 android.util.Log.w("BossAlarm", "Unable to initialize notifications", failure);
             }
@@ -177,8 +167,14 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
-        BossAlarmSync.reapply(this);
-        BossAlarmSync.updateJobs(this, true);
+        try {
+            BossAlarmReceiver.restore(this);
+            BossAlarmSync.reapply(this);
+            BossAlarmSync.updateJobs(this, true);
+        } catch (RuntimeException failure) {
+            android.util.Log.w("BossAlarm", "Unable to refresh alarm settings", failure);
+        }
+        sendAlarmStatus();
     }
 
     private void closeSessionPort() {
@@ -207,12 +203,27 @@ public class MainActivity extends Activity {
                         Toast.makeText(this, "자동 로그인 정보를 저장할 수 없습니다.", Toast.LENGTH_SHORT).show();
                     }
                 }
-                case "clear" -> BossAlarmSync.clearSession(this);
+                case "clear" -> {
+                    BossAlarmSync.clearSession(this);
+                    sendAlarmStatus();
+                }
+                case "alarmStatus" -> sendAlarmStatus();
+                case "alarmSettings" -> showBossAlarmSettings();
+                case "notificationSettings" -> openSystemSettings(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
+                case "batterySettings" -> openSystemSettings(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+                case "testAlarm" -> {
+                    boolean posted = BossAlarmReceiver.testNotification(this);
+                    Toast.makeText(this, posted ? "테스트 알림을 보냈습니다."
+                        : "알림 권한과 알림 채널 설정을 확인하세요.", Toast.LENGTH_SHORT).show();
+                    sendAlarmStatus();
+                }
                 case "syncAlarms" -> {
                     if (BossSessionStore.read(this) != null) {
                         BossAlarmSync.apply(this, message.getJSONArray("bosses"), message.optBoolean("maintenance"),
                             message.optString("serverTime", null));
                     }
+                    sendAlarmStatus();
                 }
                 case "exportCsv" -> exportDocument(message.getString("csv"), "text/csv", "boss-history-", ".csv");
                 case "exportBackup" -> exportDocument(message.getString("backup"), "application/json", "boss-backup-", ".json");
@@ -220,6 +231,37 @@ public class MainActivity extends Activity {
             }
         } catch (JSONException | RuntimeException invalid) {
             android.util.Log.w("BossAlarm", "Unable to handle board message", invalid);
+        }
+    }
+
+    private void sendAlarmStatus() {
+        if (sessionPort == null || board == null || !isBundledPage(board.getUrl())) return;
+        try {
+            android.os.PowerManager power = getSystemService(android.os.PowerManager.class);
+            int mask = BossAlarmPlan.channelMask(BossAlarmPlan.settings(this));
+            JSONObject state = new JSONObject()
+                .put("enabled", BossAlarmReceiver.enabled(this))
+                .put("permitted", BossAlarmReceiver.canNotify(this))
+                .put("channelAllowed", BossAlarmReceiver.canNotifyChannel(this, mask))
+                .put("batteryExempt", power == null ? JSONObject.NULL : power.isIgnoringBatteryOptimizations(getPackageName()))
+                .put("exact", BossAlarmReceiver.canScheduleExactly(this))
+                .put("next", BossAlarmReceiver.nextAlarm(this));
+            sessionPort.postMessage(new WebMessage(new JSONObject().put("alarmStatus", state).toString()));
+        } catch (JSONException | RuntimeException failure) {
+            android.util.Log.w("BossAlarm", "Unable to report alarm state", failure);
+        }
+    }
+
+    private void openSystemSettings(Intent intent) {
+        try {
+            startActivity(intent);
+        } catch (android.content.ActivityNotFoundException | SecurityException unavailable) {
+            try {
+                startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + getPackageName())));
+            } catch (android.content.ActivityNotFoundException | SecurityException fallbackUnavailable) {
+                Toast.makeText(this, "시스템 설정을 열 수 없습니다.", Toast.LENGTH_SHORT).show();
+            }
         }
     }
 
@@ -274,6 +316,7 @@ public class MainActivity extends Activity {
                     if (!enabled) requestBossNotificationPermission();
                     BossAlarmSync.reapply(this);
                     BossAlarmSync.updateJobs(this, !enabled);
+                    sendAlarmStatus();
                 }
                 Toast.makeText(this, saved ? (!enabled ? "알림 설정 ON" : "알림 설정 OFF") : "설정 저장 실패", Toast.LENGTH_SHORT).show();
             })
@@ -347,6 +390,7 @@ public class MainActivity extends Activity {
                         if (!checked[i]) BossAlarmReceiver.cancelBoss(this, ids.get(i));
                     }
                     BossAlarmSync.reapply(this);
+                    sendAlarmStatus();
                 } else Toast.makeText(this, "설정 저장 실패", Toast.LENGTH_SHORT).show();
             }).setNegativeButton("취소", null).show();
     }
@@ -365,7 +409,7 @@ public class MainActivity extends Activity {
                     if (checked[i]) selected |= 1 << i;
                 }
                 boolean saved = prefs.edit().putInt("lead_mask", selected).commit();
-                if (saved) BossAlarmSync.reapply(this);
+                if (saved) { BossAlarmSync.reapply(this); sendAlarmStatus(); }
                 Toast.makeText(this, saved ? "알림 시간 저장" : "설정 저장 실패", Toast.LENGTH_SHORT).show();
             })
             .setNegativeButton("취소", null).show();
@@ -396,7 +440,7 @@ public class MainActivity extends Activity {
             .setSingleChoiceItems(labels, choice[0], (dialog, which) -> choice[0] = which)
             .setPositiveButton("저장", (dialog, which) -> {
                 boolean saved = prefs.edit().putInt("channel_mask", choice[0]).commit();
-                if (saved) BossAlarmSync.reapply(this);
+                if (saved) { BossAlarmSync.reapply(this); sendAlarmStatus(); }
                 Toast.makeText(this, saved ? "소리 및 진동 설정 저장" : "설정 저장 실패", Toast.LENGTH_SHORT).show();
             })
             .setNegativeButton("취소", null).show();
@@ -429,9 +473,10 @@ public class MainActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == 4101 && grantResults.length > 0 && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+        if (requestCode == 4101) {
             BossAlarmSync.reapply(this);
             BossAlarmSync.updateJobs(this, true);
+            sendAlarmStatus();
         }
     }
 

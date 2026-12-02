@@ -18,12 +18,6 @@ adb shell pm grant "$package" "$permission"
 check seed
 adb shell am force-stop "$package"
 adb logcat -c
-adb shell am start -W -n "$package/.MainActivity" || true
-sleep 3
-if adb logcat -d -b crash | grep -q 'ACCESS_NETWORK_STATE'; then
-  echo '3.1.1 reproduced: network-constrained jobs require ACCESS_NETWORK_STATE'
-fi
-adb logcat -c
 adb install -r app/build/outputs/apk/release/app-release.apk
 check allowed
 adb shell am force-stop "$package"
@@ -41,4 +35,13 @@ adb shell pm revoke "$package" "$permission"
 check denied
 adb shell pm grant "$package" "$permission"
 check allowed
+check controls
+check off
+adb shell am force-stop "$package"
+adb shell appops set "$package" SCHEDULE_EXACT_ALARM allow
+check rearm
+adb shell input keyevent 3
+adb shell am kill "$package"
+sleep 15
+check received
 if adb logcat -d -b crash | grep -F "Process: $package,"; then exit 1; fi

@@ -48,6 +48,60 @@ public final class BossAlarmReceiver extends BroadcastReceiver {
         }
     }
 
+    static boolean canNotifyChannel(Context context, int mask) {
+        if (!canNotify(context)) return false;
+        try {
+            NotificationManager manager = context.getSystemService(NotificationManager.class);
+            if (manager == null) return false;
+            android.app.NotificationChannel channel = manager.getNotificationChannel("boss_alarm_" + mask);
+            return channel != null && channel.getImportance() != NotificationManager.IMPORTANCE_NONE;
+        } catch (RuntimeException failure) {
+            android.util.Log.w("BossAlarm", "Unable to read alarm channel", failure);
+            return false;
+        }
+    }
+
+    static JSONObject nextAlarm(Context context) throws JSONException {
+        if (!enabled(context) || !canNotify(context)) return null;
+        long now = System.currentTimeMillis();
+        JSONObject next = null;
+        SharedPreferences settings = BossAlarmPlan.settings(context);
+        for (Map.Entry<String, ?> saved : pendingAlarms(context).getAll().entrySet()) {
+            JSONObject row = parse(saved.getValue());
+            if (row == null) continue;
+            long time = row.optLong("at");
+            if (time <= now || (next != null && next.optLong("at") <= time)
+                || !BossAlarmPlan.readBoolean(settings, "boss_enabled:" + row.optString("bossId"), true)
+                || !canNotifyChannel(context, row.optInt("mask", -1)) || quietAt(context, time)
+                || token(context, saved.getKey(), null, PendingIntent.FLAG_NO_CREATE) == null) continue;
+            next = row;
+        }
+        return next == null ? null : new JSONObject().put("name", next.optString("name")).put("at", next.optLong("at"));
+    }
+
+    static boolean testNotification(Context context) {
+        try {
+            return postNotification(context, "test-alarm", BossAlarmPlan.channelMask(BossAlarmPlan.settings(context)),
+                "보스 알림 테스트", "이 기기의 보스 알림이 표시됩니다.");
+        } catch (RuntimeException failure) {
+            android.util.Log.w("BossAlarm", "Unable to post test notification", failure);
+            return false;
+        }
+    }
+
+    private static boolean postNotification(Context context, String key, int mask, String title, String text) {
+        if (!canNotifyChannel(context, mask)) return false;
+        PendingIntent open = PendingIntent.getActivity(context, 0,
+            new Intent(context, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+        Notification notification = new Notification.Builder(context, "boss_alarm_" + mask)
+            .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle(title).setContentText(text)
+            .setContentIntent(open).setAutoCancel(true).build();
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (manager == null) return false;
+        manager.notify(key, 0, notification);
+        return true;
+    }
+
     private static PendingIntent token(Context context, String key, String generation, int flags) {
         Intent intent = new Intent(context, BossAlarmReceiver.class)
             .setData(Uri.parse("bossalarm://local/" + Uri.encode(key)))
@@ -74,7 +128,8 @@ public final class BossAlarmReceiver extends BroadcastReceiver {
             long now = System.currentTimeMillis();
             if (oddHour && previousTime <= now && previousTime > now - BossAlarmTimes.MAX_DELAY) return;
             if (previousTime == at && previous.optInt("mask") == mask
-                    && name.equals(previous.optString("name"))) return;
+                    && name.equals(previous.optString("name"))
+                    && token(context, key, null, PendingIntent.FLAG_NO_CREATE) != null) return;
         }
 
         String generation = UUID.randomUUID().toString();
@@ -242,12 +297,6 @@ public final class BossAlarmReceiver extends BroadcastReceiver {
         if (mask < 0 || mask > 3) return;
         int minutes = entry.optInt("minutes");
         String title = entry.optString("name") + (minutes == 0 ? " 출현" : " 출현 " + minutes + "분 전");
-        PendingIntent open = PendingIntent.getActivity(context, 0,
-            new Intent(context, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
-        Notification notification = new Notification.Builder(context, "boss_alarm_" + mask)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle(title).setContentText("보스 출현 알림")
-            .setContentIntent(open).setAutoCancel(true).build();
-        context.getSystemService(NotificationManager.class).notify(key, 0, notification);
+        postNotification(context, key, mask, title, "보스 출현 알림");
     }
 }
