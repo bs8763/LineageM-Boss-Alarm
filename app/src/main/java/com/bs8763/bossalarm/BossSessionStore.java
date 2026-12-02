@@ -57,17 +57,18 @@ final class BossSessionStore {
     }
 
     static synchronized String read(Context context) {
-        SharedPreferences prefs = preferences(context);
-        String encrypted = prefs.getString("session", null);
-        if (encrypted == null) return null;
         try {
+            SharedPreferences prefs = preferences(context);
+            String encrypted = prefs.getString("session", null);
+            if (encrypted == null) return null;
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             byte[] iv = Base64.decode(prefs.getString("iv", ""), Base64.NO_WRAP);
             cipher.init(Cipher.DECRYPT_MODE, key(false), new GCMParameterSpec(128, iv));
             cipher.updateAAD(BuildConfig.APP_URL.getBytes(StandardCharsets.UTF_8));
             return new String(cipher.doFinal(Base64.decode(encrypted, Base64.NO_WRAP)), StandardCharsets.UTF_8);
         } catch (Exception failure) {
-            clear(context);
+            // Keystore may temporarily be unavailable during startup. Keep the saved session for a retry.
+            android.util.Log.w("BossAlarm", "Unable to read encrypted session");
             return null;
         }
     }

@@ -39,8 +39,13 @@ public final class BossAlarmReceiver extends BroadcastReceiver {
     static boolean canNotify(Context context) {
         if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED) return false;
-        NotificationManager manager = context.getSystemService(NotificationManager.class);
-        return manager != null && manager.areNotificationsEnabled();
+        try {
+            NotificationManager manager = context.getSystemService(NotificationManager.class);
+            return manager != null && manager.areNotificationsEnabled();
+        } catch (RuntimeException failure) {
+            android.util.Log.w("BossAlarm", "Unable to read notification permission", failure);
+            return false;
+        }
     }
 
     private static PendingIntent token(Context context, String key, String generation, int flags) {
@@ -146,13 +151,17 @@ public final class BossAlarmReceiver extends BroadcastReceiver {
 
     static void cancelAll(Context context) {
         for (String key : pendingAlarms(context).getAll().keySet()) cancel(context, key);
-        NotificationManager manager = context.getSystemService(NotificationManager.class);
-        if (manager == null) return;
-        for (android.service.notification.StatusBarNotification active : manager.getActiveNotifications()) {
-            String channel = active.getNotification().getChannelId();
-            if (channel != null && channel.startsWith("boss_alarm_")) {
-                manager.cancel(active.getTag(), active.getId());
+        try {
+            NotificationManager manager = context.getSystemService(NotificationManager.class);
+            if (manager == null) return;
+            for (android.service.notification.StatusBarNotification active : manager.getActiveNotifications()) {
+                String channel = active.getNotification().getChannelId();
+                if (channel != null && channel.startsWith("boss_alarm_")) {
+                    manager.cancel(active.getTag(), active.getId());
+                }
             }
+        } catch (RuntimeException failure) {
+            android.util.Log.w("BossAlarm", "Unable to clear delivered alarms", failure);
         }
     }
 
