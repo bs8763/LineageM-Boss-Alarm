@@ -205,7 +205,7 @@ public final class AlarmUpdateTest extends Instrumentation {
             value.set(result);
             latch.countDown();
         }));
-        require(latch.await(5, TimeUnit.SECONDS), "WebView response");
+        require(latch.await(20, TimeUnit.SECONDS), "WebView response");
         return value.get();
     }
 

@@ -20,6 +20,7 @@ check server-open-old
 adb shell am force-stop "$package"
 adb logcat -c
 adb install -r app/build/outputs/apk/release/app-release.apk
+check server-open
 check allowed
 adb shell am force-stop "$package"
 check allowed
@@ -37,7 +38,6 @@ check denied
 adb shell pm grant "$package" "$permission"
 check allowed
 check controls
-check server-open
 check off
 adb shell am force-stop "$package"
 adb shell appops set "$package" SCHEDULE_EXACT_ALARM allow
