@@ -367,7 +367,7 @@ const csvButton=node('button','기록 CSV 내보내기','secondary');csvButton.t
 
  // In-app help and privacy-safe diagnostic export (no URLs, credentials or boss records).
  const helpPanel=node('details');helpPanel.append(node('summary','사용 설명서'));
- for(const line of ['혈맹 비밀번호로 접속하고 일반·고정 보스 목록을 확인하세요.','컷은 처치 시각, 멍은 미처치, 예약은 다음 출현 시각을 등록합니다. 일반 자동 멍 기준은 출현 후 5분입니다.','네크로맨서는 홀수 정각 알림만 제공합니다.','관리자는 서버오픈 시간을 HHMM 형식으로 입력할 수 있습니다.','알림은 기본적으로 꺼져 있습니다. Android에서는 알림 권한을 허용하고 알림 설정에서 켜세요. 웹 알림은 화면이 열려 있을 때 작동합니다.','변경 결과가 불확실하면 중복 입력하지 말고 새로고침하세요.'])helpPanel.append(node('p',line,'hint'));
+ for(const line of ['혈맹 비밀번호로 접속하고 일반·고정 보스 목록을 확인하세요.','컷은 처치 시각, 멍은 미처치, 예약은 다음 출현 시각을 등록합니다. 일반 자동 멍 기준은 출현 후 5분입니다.','네크로맨서는 홀수 정각 알림만 제공합니다.','관리자는 설정의 관리자 · 서버오픈에서 한국시간 시·분을 입력할 수 있습니다.','알림은 기본적으로 꺼져 있습니다. Android에서는 알림 권한을 허용하고 알림 설정에서 켜세요. 웹 알림은 화면이 열려 있을 때 작동합니다.','변경 결과가 불확실하면 중복 입력하지 말고 새로고침하세요.'])helpPanel.append(node('p',line,'hint'));
  const diagnosticButton=node('button','오류 정보 복사','secondary');diagnosticButton.type='button';
  diagnosticButton.onclick=async()=>{const diagnostic=['보스탐 연결 진단',versionInfo.textContent,'시각(KST): '+date(serverNow()),'네트워크: '+(navigator.onLine?'온라인':'오프라인'),'접속: '+(key?'접속 중':'미접속'),'저장: '+(persistentStorage===true?'DB':persistentStorage===false?'로컬':'미확인'),'알림: '+(nativePort?'Android 설정':alertPrefs.enabled?'ON':'OFF')].join('\n');try{await navigator.clipboard.writeText(diagnostic);say('오류 정보 복사 완료');}catch{const field=node('textarea');field.readOnly=true;field.value=diagnostic;helpPanel.open=true;helpPanel.append(field);field.focus();field.select();say('자동 복사 불가 · 선택된 진단 정보를 직접 복사하세요');}};
  helpPanel.append(diagnosticButton);$('settingsSection').append(helpPanel);
