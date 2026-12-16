@@ -167,9 +167,9 @@ jobs:
           grep -E "^package: name='com\.bs8763\.bossalarm' versionCode='[0-9]+'" "$RUNNER_TEMP/apk-badging.txt"
           VERSION_CODE=$(sed -n "s/^package: .* versionCode='\([0-9]*\)'.*/\1/p" "$RUNNER_TEMP/apk-badging.txt")
           test "$VERSION_CODE" -gt 7
-          if [[ "$GITHUB_REF" == refs/heads/fix/android-server-open ]]; then
-            test "$VERSION_CODE" -eq 12
-            grep -F "versionName='3.1.4-native'" "$RUNNER_TEMP/apk-badging.txt"
+          if [[ "$GITHUB_REF" == refs/heads/integration/server-open-auto-miss-aliases ]]; then
+            test "$VERSION_CODE" -eq 13
+            grep -F "versionName='3.1.5-native'" "$RUNNER_TEMP/apk-badging.txt"
           fi
           (cd app/build/outputs/apk/release && sha256sum app-release.apk > SHA256SUMS.txt)
       - name: Record release APK provenance
@@ -192,21 +192,21 @@ jobs:
           retention-days: 14
 
       - name: Download previous signed APK
-        if: github.ref == 'refs/heads/fix/android-server-open'
+        if: github.ref == 'refs/heads/integration/server-open-auto-miss-aliases'
         uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 46804028645
-          name: LineageM-Boss-Alarm-signed-release-d56be993d213ba3434bf87fb20ecb40a9f532334
+          run-id: 46813353863
+          name: LineageM-Boss-Alarm-signed-release-a8b42859f754f459d81cb69fec393569cb12af55
           path: ${{ runner.temp }}/previous-apk
       - name: Enable KVM for signed upgrade test
-        if: github.ref == 'refs/heads/fix/android-server-open'
+        if: github.ref == 'refs/heads/integration/server-open-auto-miss-aliases'
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Test signed update, reboot and notification permissions
-        if: github.ref == 'refs/heads/fix/android-server-open'
+        if: github.ref == 'refs/heads/integration/server-open-auto-miss-aliases'
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35

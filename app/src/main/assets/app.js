@@ -63,7 +63,31 @@ function download(blob, filename) {
  setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 
-function render(){const filter=$('search').value.trim();const normalizedFilter=SEARCH_ALIASES[filter]||filter;const searchTerms=filter?[...new Set([normalizedFilter,...Object.entries(SEARCH_ALIASES).filter(([alias,name])=>alias.includes(filter)||name.includes(filter)).map(([,name])=>name)])]:[];$('list').replaceChildren();$('fixedList').replaceChildren();const now=serverNow();const bossTime=b=>{const t=b.time?Date.parse(b.time):NaN;return Number.isFinite(t)?t:Infinity;};const visible=bosses.filter(b=>!b.hidden).sort((a,b)=>bossTime(a)-bossTime(b)).filter(b=>!searchTerms.length||searchTerms.some(term=>`${b.name} ${b.mapNumber}`.includes(term))).filter(b=>view==='all'||(view==='favorites'&&favorites.has(b.id))||(view==='ready'&&bossTime(b)<=now)||(view==='soon'&&bossTime(b)>now&&bossTime(b)<=now+3600000)||(view==='unscheduled'&&!Number.isFinite(bossTime(b))));for(const b of visible){
+// Only the regular list order uses the missed spawn. Alarms and filters use b.time.
+function bossTime(b){
+ const time=Date.parse(b.time);
+ return Number.isFinite(time)?time:Infinity;
+}
+function displayTime(b,now){
+ const next=bossTime(b);
+ if(b.lastAction!=='auto-miss'||!b.intervalMinutes||b.fixedKstMinutes?.length||b.name==='네크로맨서')return next;
+ const due=next-b.intervalMinutes*60000;
+ return now>=due && now<due+600000 ? due : next;
+}
+let regularRows=[];
+function updateOrder(now){
+ const list=$('list');
+ if(!regularRows.some(row=>row.time!==displayTime(row.boss,now)))return;
+ for(const row of regularRows)row.time=displayTime(row.boss,now);
+ regularRows.sort((a,b)=>a.time-b.time);
+ // Move only out-of-order nodes, preserving the existing controls.
+ for(let i=regularRows.length-1;i>=0;i--){
+  const card=regularRows[i].card;
+  const next=regularRows[i+1]?.card||null;
+  if(card.nextElementSibling!==next)list.insertBefore(card,next);
+ }
+}
+function render(){const filter=$('search').value.trim();const normalizedFilter=SEARCH_ALIASES[filter]||filter;const searchTerms=filter?[...new Set([normalizedFilter,...Object.entries(SEARCH_ALIASES).filter(([alias,name])=>alias.includes(filter)||name.includes(filter)).map(([,name])=>name)])]:[];$('list').replaceChildren();$('fixedList').replaceChildren();const now=serverNow();regularRows=[];const visible=bosses.filter(b=>!b.hidden).sort((a,b)=>displayTime(a,now)-displayTime(b,now)).filter(b=>!searchTerms.length||searchTerms.some(term=>`${b.name} ${b.mapNumber}`.includes(term))).filter(b=>view==='all'||(view==='favorites'&&favorites.has(b.id))||(view==='ready'&&bossTime(b)<=now)||(view==='soon'&&bossTime(b)>now&&bossTime(b)<=now+3600000)||(view==='unscheduled'&&!Number.isFinite(bossTime(b))));for(const b of visible){
  const card=node('article',undefined,'boss'),top=node('div',undefined,'top');const noticeOnly=b.name==='네크로맨서';
  top.append(node('h2',b.name),node('span',noticeOnly?'홀수 시간 출현 안내':!b.time?'시간 미등록':Date.parse(b.time)<=serverNow()?'출현 확인 중':'출현 대기','badge'));
  const next=bosses.filter(x=>!x.hidden&&x.name!=='네크로맨서'&&bossTime(x)>now&&Number.isFinite(bossTime(x))).sort((a,c)=>bossTime(a)-bossTime(c))[0];if(b===next)top.append(node('span','다음 출현','badge'));const star=node('button',favorites.has(b.id)?'★':'☆','secondary');star.type='button';star.setAttribute('aria-label',b.name+' 즐겨찾기');star.onclick=()=>{if(mutation||editingBossDetails())return;if(favorites.has(b.id))favorites.delete(b.id);else favorites.add(b.id);try{localStorage.setItem('boss-favorites',JSON.stringify([...favorites]));}catch{}render();};top.append(star);const when=node('div',undefined,'countdown');when.dataset.time=b.time||'';when.dataset.autoMiss=(b.autoMiss!==false&&(Boolean(b.intervalMinutes)||(Array.isArray(b.fixedKstMinutes)&&b.fixedKstMinutes.length>0)))?'true':'false';
@@ -87,9 +111,10 @@ function render(){const filter=$('search').value.trim();const normalizedFilter=S
   card.append(settings);
  }
 
- ((b.name==='네크로맨서'||(Array.isArray(b.fixedKstMinutes)&&b.fixedKstMinutes.length))?$('fixedList'):$('list')).append(card);
+ if(noticeOnly||b.fixedKstMinutes?.length)$('fixedList').append(card);
+ else {regularRows.push({boss:b,card,time:displayTime(b,now)});$('list').append(card);}
  }if(!$('list').childElementCount)$('list').append(node('p','표시할 일반 보스가 없습니다.','hint'));if(!$('fixedList').childElementCount)$('fixedList').append(node('p','표시할 고정 보스가 없습니다.','hint'));$('regularSection').hidden=false;$('fixedSection').hidden=false;tick();}
-function tick(){for(const e of document.querySelectorAll('[data-time]')){if(!e.dataset.time){e.textContent='미등록';continue;}const target=Date.parse(e.dataset.time);if(!Number.isFinite(target)){e.textContent='시간 확인 필요';continue;}const remainingMs=target-serverNow();e.style.color=remainingMs>0&&remainingMs<=60000?'#ff7777':remainingMs>0&&remainingMs<=300000?'#ffad66':remainingMs>0&&remainingMs<=600000?'#e6c58b':'';if(remainingMs<=0){if(e.dataset.autoMiss!=='true'){e.textContent='출현 확인 중 · 자동 멍 대상 아님';continue;}const elapsedMs=-remainingMs;const untilMiss=Math.max(0,Math.ceil((300000-elapsedMs)/1000));e.textContent=elapsedMs>=300000?`출현 후 ${Math.floor(elapsedMs/60000)}분 경과 · 5분 자동 멍 처리 확인 중`:`출현 확인 중 · 자동 멍까지 ${Math.floor(untilMiss/60)}분 ${String(untilMiss%60).padStart(2,'0')}초`;}else{const sec=Math.ceil(remainingMs/1000);e.textContent=`${Math.floor(sec/3600)}시간 ${Math.floor(sec%3600/60)}분 ${sec%60}초 후`;}}}
+function tick(){updateOrder(serverNow());for(const e of document.querySelectorAll('[data-time]')){if(!e.dataset.time){e.textContent='미등록';continue;}const target=Date.parse(e.dataset.time);if(!Number.isFinite(target)){e.textContent='시간 확인 필요';continue;}const remainingMs=target-serverNow();e.style.color=remainingMs>0&&remainingMs<=60000?'#ff7777':remainingMs>0&&remainingMs<=300000?'#ffad66':remainingMs>0&&remainingMs<=600000?'#e6c58b':'';if(remainingMs<=0){if(e.dataset.autoMiss!=='true'){e.textContent='출현 확인 중 · 자동 멍 대상 아님';continue;}const elapsedMs=-remainingMs;const untilMiss=Math.max(0,Math.ceil((300000-elapsedMs)/1000));e.textContent=elapsedMs>=300000?`출현 후 ${Math.floor(elapsedMs/60000)}분 경과 · 5분 자동 멍 처리 확인 중`:`출현 확인 중 · 자동 멍까지 ${Math.floor(untilMiss/60)}분 ${String(untilMiss%60).padStart(2,'0')}초`;}else{const sec=Math.ceil(remainingMs/1000);e.textContent=`${Math.floor(sec/3600)}시간 ${Math.floor(sec%3600/60)}분 ${sec%60}초 후`;}}}
 async function load(force=false){if(!key)return;if(inflight){pendingLoad=true;pendingForce ||= force;return new Promise(resolve=>loadWaiters.push(resolve));}const sessionKey=key;inflight=true;try{const response=await api('/api/bosses');const nextBosses=await response.json();if(key!==sessionKey)return;applyBoardHeaders(response);syncNativeAlarms(nextBosses);let history=[];let historyError=null;try{history=await json('/api/history');}catch(error){historyError=error;}if(key!==sessionKey)return;if(!force&&!mutation&&editingBossDetails()){say('입력 중인 컷 시각·예약·관리자 설정을 보호하기 위해 화면 갱신을 보류했습니다.');return;}bosses=nextBosses;renderBulkSettings();if(!historyError){recentBossActions=new Map();for(const h of history){if(h.undoneAt||!['cut','miss','auto-miss'].includes(h.action)||!h.name)continue;const k=(h.bossId||h.name)+':'+(h.action==='auto-miss'?'miss':h.action);if(!recentBossActions.has(k)||Date.parse(h.at)>Date.parse(recentBossActions.get(k).at))recentBossActions.set(k,h);}}render();renderAlertBosses();updateAccessPanel();const opening=history.find(h=>h.action==='server-open'&&!h.undoneAt);openingStatus.textContent=opening?'최근 서버오픈 입력 기록: '+date(opening.openTime || opening.at):'최근 서버오픈 입력 기록: 확인 가능한 이력 없음';$('history').replaceChildren();if(historyError)$('history').append(node('p','기록을 불러오지 못했습니다. 보스 현황은 계속 표시됩니다.','hint'));for(const h of history.slice(0,60)){const row=node('div',`#${h.id} ${h.name||(h.action==='server-open'?'서버오픈':h.action==='server-open-undo'?'서버오픈 복구':'전체')} · ${h.action==='auto-miss'?'자동 멍':h.action}${h.count?' '+h.count+'회':''} · ${date(h.at)}${h.actor?' · 입력: '+h.actor:''}`,'record');if(isAdmin&&h.previous&&!h.undoneAt)row.append(button('기록 복구',async()=>{if(!confirm('해당 변경 직전 상태로 복구할까요?'))return false;await post('/api/admin/undo',{eventId:h.id});},'secondary'));$('history').append(row);}$('summary').textContent=`전체 ${bosses.filter(b=>!b.hidden).length}종 · 예정 ${bosses.filter(b=>!b.hidden&&b.time).length}종 · 출현 확인 ${bosses.filter(b=>!b.hidden&&b.time&&Date.parse(b.time)<=serverNow()).length}종`;say(`${historyError?'보스 현황 동기화 완료 · 기록 조회 오류':'동기화 완료'} · ${date(serverNow())}`);return true;}catch(e){if(key===sessionKey)say(`연결 대기 / 오류: ${e.message} · 절전 해제 후 새로고침하세요`);return false;}finally{inflight=false;if(pendingLoad){const forceQueued=pendingForce;pendingLoad=false;pendingForce=false;const waiters=loadWaiters.splice(0);if(key)void load(forceQueued).then(result=>waiters.forEach(resolve=>resolve(result===true)),()=>waiters.forEach(resolve=>resolve(false)));else waiters.forEach(resolve=>resolve(false));}}}
 let connecting = false;
 function applySession(session) {
@@ -163,6 +188,7 @@ function endSession(message) {
  isAdmin = false;
  persistentStorage = null;
  bosses = [];
+ regularRows = [];
  recentBossActions.clear();
  view = 'all';
  $('auditList').replaceChildren();
@@ -295,7 +321,7 @@ setInterval(() => {
  if (document.hidden || mutation || ['INPUT','SELECT','TEXTAREA'].includes(document.activeElement?.tagName) || editingBossDetails()) return;
  if (!economyCheckbox.checked || ++pollCount % 4 === 0) void load();
 }, 30000);
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!mutation&&!editingBossDetails())load();});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&key){tick();if(!mutation&&!editingBossDetails())load();}});
 
 for(const [id,mode] of [['filterAll','all'],['filterReady','ready'],['filterSoon','soon'],['filterUnscheduled','unscheduled']]){const el=$(id);if(el)el.onclick=()=>{view=mode;document.querySelectorAll('.filter-button').forEach(x=>x.classList.toggle('selected',x===el));render();};}
 
