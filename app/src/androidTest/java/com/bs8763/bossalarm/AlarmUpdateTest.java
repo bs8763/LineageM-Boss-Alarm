@@ -113,20 +113,6 @@ public final class AlarmUpdateTest extends Instrumentation {
         for (int i = 0; i < 15 && !"true".equals(evaluate(board, "typeof applySession === 'function' && Boolean(nativePort)")); i++) {
             Thread.sleep(400);
         }
-        if (old) {
-            require("true".equals(evaluate(board, """
-                (() => {
-                  applySession({admin:true,persistent:true});
-                  document.getElementById('board').hidden = false;
-                  document.getElementById('login').hidden = true;
-                  return !document.getElementById('admin').hidden
-                    && document.getElementById('serverOpenTime').getClientRects().length > 0
-                    && document.getElementById('admin').contains(document.getElementById('serverOpenTime'))
-                    && !Array.from(document.querySelectorAll('#settingsSection button')).some(b => b.textContent.includes('서버오픈'));
-                })()
-                """)), "3.1.3 server-open is buried in the administrator panel");
-            return;
-        }
         require("true".equals(evaluate(board, """
             (() => {
               applySession({admin:false,persistent:true});
@@ -142,6 +128,36 @@ public final class AlarmUpdateTest extends Instrumentation {
                 && serverOpenTime.type === 'time' && serverOpenTime.getClientRects().length > 0;
             })()
             """)), "administrator shortcut and automatic KST date");
+        if (old) return; // 3.1.4 already has the shortcut.
+        require("true".equals(evaluate(board, """
+            (() => {
+              const due = Date.parse('2026-12-02T16:00:00Z');
+              const savedNow = serverNow, savedBosses = bosses;
+              try {
+                let elapsed = 300000;
+                serverNow = () => due + elapsed;
+                bosses = [0,1].map(i => ({
+                  id:String(i), name:'test'+i, intervalMinutes:60, fixedKstMinutes:[],
+                  time:new Date(due+(i?1200000:3600000)).toISOString(),
+                  lastAction:i?'schedule':'auto-miss', misses:1
+                }));
+                render();
+                const first = () => document.querySelector('#list h2').textContent;
+                if (first() !== 'test0') return false;
+                elapsed = 599999;
+                render();
+                if (first() !== 'test0') return false;
+                const card = document.getElementById('list').firstElementChild;
+                elapsed = 600000;
+                tick();
+                return first() === 'test1' && card === document.getElementById('list').lastElementChild;
+              } finally {
+                bosses = savedBosses;
+                serverNow = savedNow;
+                render();
+              }
+            })()
+            """)), "auto-miss order survives refresh and moves at ten minutes");
         evaluate(board, """
             (() => {
               key = 'fixture-session';
